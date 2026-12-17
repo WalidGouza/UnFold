@@ -5,7 +5,7 @@ mod platform;
 use std::{fs, path::PathBuf};
 
 use error::Result;
-use library::{Category, Checkpoint, Library, NewProject, Project, Status};
+use library::{Category, CategoryEdit, Checkpoint, Library, NewProject, Project, Status};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -17,6 +17,11 @@ async fn list_categories(library: State<'_, Library>) -> Result<Vec<Category>> {
 }
 
 #[tauri::command]
+async fn save_categories(library: State<'_, Library>, categories: Vec<CategoryEdit>) -> Result<()> {
+    library.save_categories(categories).await
+}
+
+#[tauri::command]
 async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
     library.projects().await
 }
@@ -24,6 +29,35 @@ async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
 #[tauri::command]
 async fn create_project(library: State<'_, Library>, project: NewProject) -> Result<i64> {
     library.create_project(project).await
+}
+
+#[tauri::command]
+async fn update_project(
+    library: State<'_, Library>,
+    project_id: i64,
+    name: String,
+    category_id: Option<i64>,
+    status: Status,
+    cover: i64,
+) -> Result<()> {
+    library
+        .update_project(project_id, &name, category_id, status, cover)
+        .await
+}
+
+#[tauri::command]
+async fn set_favorite(library: State<'_, Library>, project_id: i64, favorite: bool) -> Result<()> {
+    library.set_favorite(project_id, favorite).await
+}
+
+#[tauri::command]
+async fn set_archived(library: State<'_, Library>, project_id: i64, archived: bool) -> Result<()> {
+    library.set_archived(project_id, archived).await
+}
+
+#[tauri::command]
+async fn remove_project(library: State<'_, Library>, project_id: i64) -> Result<()> {
+    library.remove_project(project_id).await
 }
 
 #[tauri::command]
@@ -105,8 +139,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_categories,
+            save_categories,
             list_projects,
             create_project,
+            update_project,
+            set_favorite,
+            set_archived,
+            remove_project,
             list_checkpoints,
             save_checkpoint,
             open_folder,

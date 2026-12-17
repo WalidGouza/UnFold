@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { type Status, statuses } from "./api";
+import { type Category, type Status, statuses } from "./api";
 import logo from "./logo.svg";
 
 export function Logo() {
@@ -45,16 +45,35 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 export function StatusField(props: { label: string; value: Status; onChange: (status: Status) => void }) {
   return (
     <Field label={props.label}>
-      <span className="select">
-        <Dot color={`var(--${props.value})`} />
-        <select value={props.value} onChange={(e) => props.onChange(e.target.value as Status)}>
-          {statuses.map((status) => (
-            <option key={status} value={status}>
-              {statusLabel[status]}
-            </option>
-          ))}
-        </select>
-      </span>
+      <select value={props.value} onChange={(e) => props.onChange(e.target.value as Status)}>
+        {statuses.map((status) => (
+          <option key={status} value={status}>
+            {statusLabel[status]}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+export function CategoryField(props: {
+  categories: Category[];
+  value: number | null;
+  onChange: (categoryId: number | null) => void;
+}) {
+  return (
+    <Field label="Category">
+      <select
+        value={props.value ?? ""}
+        onChange={(e) => props.onChange(e.target.value ? Number(e.target.value) : null)}
+      >
+        <option value="">Uncategorized</option>
+        {props.categories.map((category) => (
+          <option key={category.id} value={category.id}>
+            {category.name}
+          </option>
+        ))}
+      </select>
     </Field>
   );
 }

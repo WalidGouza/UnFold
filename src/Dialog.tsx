@@ -12,6 +12,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
+    dialog.querySelector<HTMLElement>("input, textarea")?.focus();
     return () => dialog.close();
   }, []);
 

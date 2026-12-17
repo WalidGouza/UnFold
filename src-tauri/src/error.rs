@@ -11,6 +11,8 @@ pub enum AppError {
     Duplicate { id: i64, name: String },
     #[error("This project no longer exists.")]
     NotFound,
+    #[error("Restore this project before resuming it.")]
+    Archived,
     #[error("Windows couldn't open it. {0}")]
     Launch(#[from] std::io::Error),
     #[error("UnFold couldn't read or save its local data. {0}")]
@@ -31,6 +33,7 @@ impl Serialize for AppError {
             AppError::Invalid(_) => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
+            AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),
             AppError::Storage(_) => json!({ "kind": "storage", "message": message }),
         }

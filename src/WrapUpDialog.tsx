@@ -1,7 +1,5 @@
-import { Info } from "lucide-react";
 import { useState } from "react";
 import { type Draft, type Project, api } from "./api";
-import { Cover } from "./Cover";
 import { FormDialog } from "./Dialog";
 import { Field, StatusField } from "./ui";
 
@@ -22,20 +20,15 @@ export function WrapUpDialog({ project, initial, onClose, onSaved }: Props) {
       onSaved={onSaved}
       onClose={onClose}
     >
-      <div className="project-label">
-        <Cover index={project.id} />
-        <strong>{project.name}</strong>
-      </div>
+      <strong>{project.name}</strong>
       <Field label="Where I left off">
-        <textarea rows={3} value={draft.progress} onChange={(e) => change({ progress: e.target.value })} />
+        <textarea rows={4} value={draft.progress} onChange={(e) => change({ progress: e.target.value })} />
       </Field>
       <Field label="Next step">
         <input value={draft.nextStep} onChange={(e) => change({ nextStep: e.target.value })} />
       </Field>
       <StatusField label="Project status" value={draft.status} onChange={(status) => change({ status })} />
-      <p className="hint">
-        <Info /> Your apps will stay open.
-      </p>
+      <small>Your apps will stay open.</small>
     </FormDialog>
   );
 }

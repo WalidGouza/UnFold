@@ -18,6 +18,7 @@ Coming back to a project after two weeks usually starts with the same questions:
 
 - **Keeps your projects together.** Point UnFold at a folder you already use. It never renames, moves or edits your files.
 - **Starts with the next step.** Each project shows what to do next and where you left off.
+- **Finds things quickly.** Search with Ctrl+K, filter by category or status, star favorites and archive what's finished.
 - **Keeps every checkpoint.** Browse the history, or reuse an old checkpoint as a new draft.
 - **Gets you back to work.** Open the project's folder or a terminal in the right place with one click.
 - **Stays on your computer.** There is no account, cloud or tracking. Everything is in a local SQLite file.
@@ -29,7 +30,7 @@ Coming back to a project after two weeks usually starts with the same questions:
 UnFold is in early development. There is no installer yet, so you run it from source.
 
 - [x] **1. Remember a project:** create, reopen, open the folder and terminal, save checkpoints
-- [ ] **2. Manage the library:** search, filter, edit, favorite, archive
+- [x] **2. Manage the library:** search, filter, edit, favorite, archive, remove
 - [ ] **3. Launch a workspace:** open your apps, files and links together with launch profiles
 - [ ] **4. Prepare the pilot:** backups, light theme, installer
 

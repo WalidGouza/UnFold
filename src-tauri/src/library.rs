@@ -1,6 +1,7 @@
 //! Projects and checkpoints: validation, storage and the Resume fallback.
 
 use std::{
+    collections::HashSet,
     fs,
     path::{self, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -9,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sqlx::{
     FromRow, SqliteConnection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteQueryResult},
 };
 
 use crate::{
@@ -34,6 +35,17 @@ pub struct Category {
     color: String,
 }
 
+/// One row of the category editor. A new category has no ID yet.
+#[derive(Debug, Deserialize)]
+pub struct CategoryEdit {
+    pub id: Option<i64>,
+    pub name: String,
+}
+
+const CATEGORY_COLORS: [&str; 6] = [
+    "#BB86FF", "#57ED90", "#54ADFF", "#F4BF47", "#F58FB0", "#4FD1D9",
+];
+
 /// A project with its newest checkpoint. Both text fields are `None` before the first checkpoint.
 #[derive(Debug, Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +53,13 @@ pub struct Project {
     pub id: i64,
     pub name: String,
     pub root_path: String,
+    pub category_id: Option<i64>,
     pub category_name: Option<String>,
     pub category_color: Option<String>,
     pub status: Status,
+    pub cover: i64,
+    pub favorite: bool,
+    pub archived: bool,
     pub last_activity_at: i64,
     pub progress: Option<String>,
     pub next_step: Option<String>,
@@ -65,6 +81,7 @@ pub struct NewProject {
     pub root_path: String,
     pub category_id: Option<i64>,
     pub status: Status,
+    pub cover: i64,
     pub next_step: String,
     /// Set once the user has seen the duplicate warning and chosen to continue.
     pub allow_duplicate: bool,
@@ -97,10 +114,66 @@ impl Library {
         )
     }
 
+    /// Replaces the whole list at once, so a failure can't leave half of the edits behind.
+    /// Projects in a removed category become uncategorized.
+    pub async fn save_categories(&self, edits: Vec<CategoryEdit>) -> Result<()> {
+        let mut seen = HashSet::new();
+        for edit in &edits {
+            let name = edit.name.trim();
+            if name.is_empty() {
+                return Err(AppError::Invalid("Enter a name for each category."));
+            }
+            if !seen.insert(name.to_lowercase()) {
+                return Err(AppError::Invalid("Two categories have the same name."));
+            }
+        }
+
+        let mut tx = self.db.begin().await?;
+        let existing: Vec<Category> = sqlx::query_as("SELECT id, name, color FROM categories")
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut used = Vec::new();
+        for category in existing {
+            if edits.iter().any(|edit| edit.id == Some(category.id)) {
+                used.push(category.color);
+                // A placeholder frees the old name, so two categories can swap names.
+                sqlx::query("UPDATE categories SET name = char(1) || id WHERE id = ?")
+            } else {
+                sqlx::query("DELETE FROM categories WHERE id = ?")
+            }
+            .bind(category.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for edit in &edits {
+            let name = edit.name.trim();
+            if let Some(id) = edit.id {
+                sqlx::query("UPDATE categories SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                let color = CATEGORY_COLORS
+                    .into_iter()
+                    .find(|color| !used.iter().any(|used| used == color))
+                    .unwrap_or(CATEGORY_COLORS[used.len() % CATEGORY_COLORS.len()]);
+                used.push(color.to_owned());
+                sqlx::query("INSERT INTO categories (name, color) VALUES (?, ?)")
+                    .bind(name)
+                    .bind(color)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn projects(&self) -> Result<Vec<Project>> {
         Ok(sqlx::query_as(
-            "SELECT p.id, p.name, p.root_path, p.status, p.last_activity_at,
-                    c.name AS category_name, c.color AS category_color,
+            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived,
+                    p.last_activity_at, p.category_id, c.name AS category_name, c.color AS category_color,
                     k.progress, k.next_step
              FROM projects p
              LEFT JOIN categories c ON c.id = p.category_id
@@ -113,10 +186,7 @@ impl Library {
     }
 
     pub async fn create_project(&self, new: NewProject) -> Result<i64> {
-        let name = new.name.trim();
-        if name.is_empty() {
-            return Err(AppError::Invalid("Enter a project name."));
-        }
+        let name = project_name(&new.name)?;
         let next_step = one_line(&new.next_step)?;
         let root = normalize_root(&new.root_path)?;
         if !new.allow_duplicate {
@@ -130,13 +200,14 @@ impl Library {
         // If any `?` below returns early, `tx` is dropped and SQLite rolls everything back.
         let mut tx = self.db.begin().await?;
         let id = sqlx::query(
-            "INSERT INTO projects (name, root_path, category_id, status, created_at, last_activity_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects (name, root_path, category_id, status, cover, created_at, last_activity_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(name)
         .bind(root)
         .bind(new.category_id)
         .bind(new.status)
+        .bind(new.cover)
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -147,6 +218,56 @@ impl Library {
         }
         tx.commit().await?;
         Ok(id)
+    }
+
+    // None of the changes below count as activity, so they leave last_activity_at alone.
+
+    pub async fn update_project(
+        &self,
+        project_id: i64,
+        name: &str,
+        category_id: Option<i64>,
+        status: Status,
+        cover: i64,
+    ) -> Result<()> {
+        let result = sqlx::query(
+            "UPDATE projects SET name = ?, category_id = ?, status = ?, cover = ? WHERE id = ?",
+        )
+        .bind(project_name(name)?)
+        .bind(category_id)
+        .bind(status)
+        .bind(cover)
+        .bind(project_id)
+        .execute(&self.db)
+        .await?;
+        found(result)
+    }
+
+    pub async fn set_favorite(&self, project_id: i64, favorite: bool) -> Result<()> {
+        let result = sqlx::query("UPDATE projects SET favorite = ? WHERE id = ?")
+            .bind(favorite)
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        found(result)
+    }
+
+    pub async fn set_archived(&self, project_id: i64, archived: bool) -> Result<()> {
+        let result = sqlx::query("UPDATE projects SET archived = ? WHERE id = ?")
+            .bind(archived)
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        found(result)
+    }
+
+    /// Deletes UnFold's records only (checkpoints follow by cascade). Never touches the folder.
+    pub async fn remove_project(&self, project_id: i64) -> Result<()> {
+        let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        found(result)
     }
 
     pub async fn checkpoints(&self, project_id: i64) -> Result<Vec<Checkpoint>> {
@@ -175,17 +296,14 @@ impl Library {
         }
         let now = now_ms();
         let mut tx = self.db.begin().await?;
-        let updated =
+        let result =
             sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
                 .bind(status)
                 .bind(now)
                 .bind(project_id)
                 .execute(&mut *tx)
-                .await?
-                .rows_affected();
-        if updated == 0 {
-            return Err(AppError::NotFound);
-        }
+                .await?;
+        found(result)?;
         insert_checkpoint(&mut tx, project_id, progress, next_step, now).await?;
         tx.commit().await?;
         Ok(())
@@ -203,6 +321,14 @@ impl Library {
 
     /// Without launch profiles, Resume opens the project folder and counts as activity.
     pub async fn resume(&self, project_id: i64) -> Result<()> {
+        let archived: Option<bool> =
+            sqlx::query_scalar("SELECT archived FROM projects WHERE id = ?")
+                .bind(project_id)
+                .fetch_optional(&self.db)
+                .await?;
+        if archived == Some(true) {
+            return Err(AppError::Archived);
+        }
         self.open_folder(project_id).await?;
         sqlx::query("UPDATE projects SET last_activity_at = ? WHERE id = ?")
             .bind(now_ms())
@@ -256,6 +382,22 @@ async fn insert_checkpoint(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// An UPDATE or DELETE that matched no row means the project is gone.
+fn found(result: SqliteQueryResult) -> Result<()> {
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+fn project_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Invalid("Enter a project name."));
+    }
+    Ok(name)
 }
 
 fn one_line(text: &str) -> Result<&str> {
@@ -341,6 +483,7 @@ mod tests {
             root_path: root.to_str().unwrap().into(),
             category_id: None,
             status: Status::Active,
+            cover: 4,
             next_step: String::new(),
             allow_duplicate: false,
         }
@@ -372,6 +515,7 @@ mod tests {
         assert_eq!(project.progress.unwrap(), "Ça marche.\nReste à tester.");
         assert_eq!(project.next_step.unwrap(), "Ajouter un test");
         assert_eq!(project.status, Status::Paused);
+        assert_eq!(project.cover, 4);
 
         library.open_folder(id).await.unwrap();
         library.open_terminal(id).await.unwrap();
@@ -526,5 +670,87 @@ mod tests {
         allowed.allow_duplicate = true;
         library.create_project(allowed).await.unwrap();
         assert_eq!(library.projects().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a11_archive_restore_and_remove_leave_files_alone() {
+        let dir = TempDir::new().unwrap();
+        let platform = FakePlatform::default();
+        let library = open(&dir, &platform).await;
+        let root = folder(&dir, "project");
+        let sentinel = root.join("sentinel.bin");
+        fs::write(&sentinel, b"\x00do not touch\r\n\xff").unwrap();
+        let id = library.create_project(new_project(&root)).await.unwrap();
+        library
+            .save_checkpoint(id, "Note", "Next", Status::Blocked)
+            .await
+            .unwrap();
+        let activity = library.projects().await.unwrap()[0].last_activity_at;
+
+        library.set_favorite(id, true).await.unwrap();
+        library.set_archived(id, true).await.unwrap();
+        assert!(matches!(library.resume(id).await, Err(AppError::Archived)));
+        assert!(platform.calls().is_empty());
+
+        library.set_archived(id, false).await.unwrap();
+        let project = library.projects().await.unwrap().remove(0);
+        assert!(project.favorite && !project.archived);
+        assert_eq!(project.status, Status::Blocked);
+        assert_eq!(project.last_activity_at, activity);
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 1);
+
+        library.remove_project(id).await.unwrap();
+        assert!(library.projects().await.unwrap().is_empty());
+        assert!(library.checkpoints(id).await.unwrap().is_empty());
+        assert!(matches!(
+            library.remove_project(id).await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(fs::read(&sentinel).unwrap(), b"\x00do not touch\r\n\xff");
+    }
+
+    #[tokio::test]
+    async fn categories_are_edited_together_and_projects_survive_removal() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        let id = library.create_project(new_project(&root)).await.unwrap();
+        let seeded = library.categories().await.unwrap();
+        let [personal, university, work] = [seeded[0].id, seeded[1].id, seeded[2].id];
+        library
+            .update_project(id, " Shop ", Some(personal), Status::Paused, 2)
+            .await
+            .unwrap();
+        let project = library.projects().await.unwrap().remove(0);
+        assert_eq!(project.name, "Shop");
+        assert_eq!(project.cover, 2);
+        assert_eq!(project.category_name.as_deref(), Some("Personal"));
+
+        let edit = |id, name: &str| CategoryEdit {
+            id,
+            name: name.into(),
+        };
+        for invalid in [" ", "WORK"] {
+            let edits = vec![edit(Some(work), "Work"), edit(None, invalid)];
+            let result = library.save_categories(edits).await;
+            assert!(matches!(result, Err(AppError::Invalid(_))));
+        }
+        assert_eq!(library.categories().await.unwrap().len(), 3);
+
+        // Swap two names, remove Personal and add a new one.
+        library
+            .save_categories(vec![
+                edit(Some(university), "Work"),
+                edit(Some(work), "University"),
+                edit(None, "Été"),
+            ])
+            .await
+            .unwrap();
+        let mut categories = library.categories().await.unwrap();
+        categories.sort_by_key(|category| category.id);
+        let names: Vec<_> = categories.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Work", "University", "Été"]);
+        assert_eq!(categories[0].id, university);
+        assert_eq!(library.projects().await.unwrap()[0].category_id, None);
     }
 }

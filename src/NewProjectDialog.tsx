@@ -1,7 +1,9 @@
+import { Folder } from "lucide-react";
 import { useRef, useState } from "react";
 import { type Category, type Status, api, toAppError } from "./api";
+import { CoverField } from "./Cover";
 import { FormDialog } from "./Dialog";
-import { Dot, Field, StatusField } from "./ui";
+import { CategoryField, Field, StatusField } from "./ui";
 
 type Props = {
   categories: Category[];
@@ -17,6 +19,7 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
   const [typedName, setTypedName] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [status, setStatus] = useState<Status>("active");
+  const [cover, setCover] = useState(0);
   const [nextStep, setNextStep] = useState("");
   const [duplicate, setDuplicate] = useState<{ id: number; name: string } | null>(null);
   const createdId = useRef(0);
@@ -42,7 +45,7 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
 
   async function save() {
     try {
-      const project = { name, rootPath, categoryId, status, nextStep, allowDuplicate: duplicate !== null };
+      const project = { name, rootPath, categoryId, status, cover, nextStep, allowDuplicate: duplicate !== null };
       createdId.current = await api.createProject(project);
     } catch (error) {
       const appError = toAppError(error);
@@ -60,7 +63,7 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
       submitLabel={duplicate ? "Create anyway" : "Create project"}
       errorAction={
         duplicate && (
-          <button type="button" onClick={() => onOpenExisting(duplicate.id)}>
+          <button type="button" className="outlined" onClick={() => onOpenExisting(duplicate.id)}>
             Open {duplicate.name}
           </button>
         )
@@ -69,6 +72,7 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
       onSaved={() => onCreated(createdId.current)}
       onClose={onClose}
     >
+      <CoverField value={cover} onChange={setCover} />
       <div className="with-button">
         <Field label="Project folder">
           <input
@@ -79,8 +83,8 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
             onChange={(e) => changeFolder(e.target.value)}
           />
         </Field>
-        <button type="button" onClick={browse}>
-          Browse
+        <button type="button" className="outlined" onClick={browse}>
+          <Folder /> Browse
         </button>
       </div>
       {pickError && <p role="alert">{pickError}</p>}
@@ -88,22 +92,7 @@ export function NewProjectDialog({ categories, onClose, onCreated, onOpenExistin
         <input required value={name} onChange={(e) => setTypedName(e.target.value)} />
       </Field>
       <div className="two-fields">
-        <Field label="Category">
-          <span className="select">
-            <Dot color={categories.find((c) => c.id === categoryId)?.color ?? "var(--border)"} />
-            <select
-              value={categoryId ?? ""}
-              onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : null)}
-            >
-              <option value="">Uncategorized</option>
-              {categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </select>
-          </span>
-        </Field>
+        <CategoryField categories={categories} value={categoryId} onChange={setCategoryId} />
         <StatusField label="Status" value={status} onChange={setStatus} />
       </div>
       <Field label="Next step" hint="(optional)">
