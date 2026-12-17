@@ -1,0 +1,39 @@
+use serde::{Serialize, Serializer};
+use serde_json::json;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("UnFold can't open {0}. Reconnect the drive or check that the folder still exists.")]
+    FolderMissing(String),
+    #[error("This folder already belongs to {name}.")]
+    Duplicate { id: i64, name: String },
+    #[error("This project no longer exists.")]
+    NotFound,
+    #[error("Windows couldn't open it. {0}")]
+    Launch(#[from] std::io::Error),
+    #[error("UnFold couldn't read or save its local data. {0}")]
+    Storage(#[from] sqlx::Error),
+}
+
+pub type Result<T> = std::result::Result<T, AppError>;
+
+// Written by hand because io::Error and sqlx::Error can't be serialized. The UI gets
+// a stable `kind` to branch on and a `message` to show.
+impl Serialize for AppError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let message = self.to_string();
+        match self {
+            AppError::Duplicate { id, name } => {
+                json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
+            }
+            AppError::Invalid(_) => json!({ "kind": "invalid", "message": message }),
+            AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
+            AppError::NotFound => json!({ "kind": "notFound", "message": message }),
+            AppError::Launch(_) => json!({ "kind": "launch", "message": message }),
+            AppError::Storage(_) => json!({ "kind": "storage", "message": message }),
+        }
+        .serialize(serializer)
+    }
+}

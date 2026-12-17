@@ -1,0 +1,92 @@
+[
+  {
+    "title": "UnFold",
+    "h1": "Desktop design guide",
+    "b1": "Pick up where you left off.",
+    "h2": "Windows MVP",
+    "b2": "Use the folded U as the first letter. Keep the symbol alone for the app icon.",
+    "ref": "Brand review and PRD §1",
+    "image": "screens/00-brand.png"
+  },
+  {
+    "title": "Project library",
+    "h1": "Resume or browse",
+    "b1": "Resume opens the default tools. Selecting a card opens the workspace without starting anything.",
+    "h2": "First visit",
+    "b2": "Show Add your first project in an empty library. Hide Continue until there’s a recent project.",
+    "ref": "LIB-03–05, A03",
+    "image": "screens/01-grid.png"
+  },
+  {
+    "title": "List view",
+    "h1": "Find a project",
+    "b1": "Ctrl K focuses search. Match project names and next steps, then apply category and status filters together.",
+    "h2": "Switch views",
+    "b2": "Keep the current search, filters and sort order when switching between the grid and list.",
+    "ref": "LIB-03–04, A02",
+    "image": "screens/02-list.png"
+  },
+  {
+    "title": "New project",
+    "h1": "Choose a folder",
+    "b1": "Suggest the folder name and let the user change it. Only the folder and name are required.",
+    "h2": "Check for duplicates",
+    "b2": "If the folder already belongs to a project, offer to open that project before saving another entry.",
+    "ref": "LIB-01–02, A01",
+    "image": "screens/03-new-project.png"
+  },
+  {
+    "title": "Workspace",
+    "h1": "Start with the next step",
+    "b1": "Show the latest checkpoint beside the available tools. A temporary profile choice applies to one launch.",
+    "h2": "Missing folder",
+    "b2": "Keep notes available. Pause launch until the user locates the folder or reconnects the drive.",
+    "ref": "CTX-01, RES-01–03, A05–06",
+    "image": "screens/04-workspace.png"
+  },
+  {
+    "title": "Launch profiles",
+    "h1": "Set the order",
+    "b1": "Let users reorder actions by dragging or using the keyboard. Save the profile without running it.",
+    "h2": "Report each result",
+    "b2": "Opening Docker can take time. Let users retry the local site separately without reopening their other tools.",
+    "ref": "RUN-01–06, A05–09",
+    "image": "screens/05-profiles.png"
+  },
+  {
+    "title": "Resources",
+    "h1": "Open one item",
+    "b1": "Let users open a file, folder, app or link independently. They can also add it to a launch profile.",
+    "h2": "Remove a reference",
+    "b2": "Show which profiles use it. Ask the user to replace or remove those actions. Leave the original file in place.",
+    "ref": "RES-02–04, A06–07",
+    "image": "screens/06-resources.png"
+  },
+  {
+    "title": "Wrap up",
+    "h1": "Leave a checkpoint",
+    "b1": "Save progress and the next step together. Keep the previous entry in history and leave external apps open.",
+    "h2": "If saving fails",
+    "b2": "Preserve the draft and the previous project status. Offer Retry so the user can save without retyping.",
+    "ref": "CTX-02–04, A04 and A10",
+    "image": "screens/07-wrap-up.png"
+  },
+  {
+    "title": "Settings",
+    "h1": "Set local preferences",
+    "b1": "Remember the theme, motion preference, default terminal and library view across restarts.",
+    "h2": "Restore a backup",
+    "b2": "Validate the backup and confirm replacement. Keep a rollback copy. Require fresh approval for commands.",
+    "ref": "DATA-01–04, A12–13",
+    "image": "screens/08-settings.png"
+  },
+  {
+    "title": "Light theme",
+    "h1": "Keep the same layout",
+    "b1": "Use the same controls and project artwork in both themes. Keep status text visible beside each color.",
+    "h2": "Keyboard review",
+    "b2": "Check focus indicators on light and dark surfaces. Closing a dialog returns focus to the control that opened it.",
+    "ref": "PRD §5, A13",
+    "image": "screens/09-light.png"
+  }
+]
