@@ -1,24 +1,21 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Archive, Folder, Menu, Minus, Pencil, Search, Square, Star, X } from "lucide-react";
+import { Archive, Folder, Menu, Plus, Search, Star, Tags, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { type Category, type Checkpoint, type Draft, type Project, api, toAppError } from "./api";
+import { type Category, type Draft, type Project, api, toAppError } from "./api";
 import { CategoriesDialog } from "./CategoriesDialog";
-import { Dialog } from "./Dialog";
-import { Library, type Query, noFilters } from "./Library";
-import { NewProjectDialog } from "./NewProjectDialog";
-import { EditProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
-import { type ProjectActions, ProjectMenu } from "./ProjectMenu";
-import { Dot, Logo } from "./ui";
+import { coverCount } from "./Cover";
+import { Library, type Query, noFilters, uncategorized } from "./Library";
+import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
+import type { ProjectActions } from "./ProjectTools";
+import logo from "./logo.svg";
+import { Dot } from "./ui";
 import { Workspace } from "./Workspace";
 import { WrapUpDialog } from "./WrapUpDialog";
 
 type OpenDialog =
-  | { kind: "newProject" }
-  | { kind: "menu" | "edit" | "remove"; project: Project }
+  | { kind: "project"; project?: Project }
+  | { kind: "remove"; project: Project }
   | { kind: "categories" }
-  | { kind: "wrapUp"; initial: Draft }
-  | { kind: "checkpoint"; checkpoint: Checkpoint };
+  | { kind: "wrapUp"; initial: Draft };
 
 const navigation = [
   { view: "library", label: "Library", Icon: Folder },
@@ -26,34 +23,12 @@ const navigation = [
   { view: "archive", label: "Archive", Icon: Archive },
 ] as const;
 
-const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** The cover glides between its card and the workspace hero while the rest of the page fades. */
-function morphCover(projectId: number, update: () => void) {
-  if (!document.startViewTransition || reducedMotion()) return update();
-  const find = () =>
-    document.querySelector<HTMLElement>(`.card:has(#project-${projectId}) .cover`) ??
-    document.querySelector<HTMLElement>(".hero .cover");
-  const name = (cover: HTMLElement | null, value: string) => cover && (cover.style.viewTransitionName = value);
-
-  name(find(), "cover");
-  let end: HTMLElement | null = null;
-  const transition = document.startViewTransition(() => {
-    // The browser compares the page before and after this callback, so React can't update later.
-    flushSync(update);
-    end = find();
-    name(end, "cover");
-  });
-  transition.ready.catch(() => {}); // Rejects when a newer transition takes over.
-  transition.finished.finally(() => name(end, ""));
-}
-
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
-  const [failure, setFailure] = useState<{ message: string; retry: () => void } | null>(null);
+  const [failure, setFailure] = useState<{ message: string; retry: () => void; moved?: Project } | null>(null);
   const [resuming, setResuming] = useState(false);
   const [query, setQuery] = useState<Query>({ view: "library", ...noFilters, sort: "recent" });
   const [layout, setLayout] = useState<"grid" | "list">(localStorage.layout === "list" ? "list" : "grid");
@@ -62,18 +37,24 @@ export function App() {
   const [toast, setToast] = useState({ text: "" });
 
   const main = useRef<HTMLElement>(null);
-  const rail = useRef<HTMLElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const loaded = useRef(false);
   const leftLibraryAt = useRef<{ projectId: number; scroll: number } | null>(null);
 
-  async function run(action: () => Promise<void>) {
+  /** Shows a failure with Retry. With a project ID, a missing folder can also be located. */
+  async function run(action: () => Promise<void>, projectId?: number) {
     setFailure(null);
     try {
       await action();
     } catch (error) {
-      setFailure({ message: toAppError(error).message, retry: () => run(action) });
+      const { kind, message } = toAppError(error);
+      setFailure({
+        message,
+        retry: () => run(action, projectId),
+        moved: kind === "folderMissing" ? projects?.find(({ id }) => id === projectId) : undefined,
+      });
     }
   }
 
@@ -84,12 +65,12 @@ export function App() {
     await reload();
   }
 
-  const saveThenReload = (save: () => Promise<void>, done = "") =>
+  const saveThenReload = (save: () => Promise<void>, done = "", projectId?: number) =>
     run(async () => {
       await save();
       await reload();
       setToast({ text: done });
-    });
+    }, projectId);
 
   useEffect(() => {
     if (!toast.text) return;
@@ -103,7 +84,7 @@ export function App() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      // A dialog or menu that used the key has already claimed it.
+      // A dialog that used the key has already claimed it.
       if (dialog || event.defaultPrevented) return;
       if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -119,10 +100,10 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dialog, drawer]);
 
-  // On narrow windows the rail is a drawer: focus moves into it, and back when it closes.
+  // On narrow windows the sidebar is a drawer: focus moves into it, and back when it closes.
   useEffect(() => {
     if (!drawer) return;
-    rail.current!.querySelector("button")!.focus();
+    sidebar.current!.querySelector("button")!.focus();
     return () => menuButton.current!.focus();
   }, [drawer]);
 
@@ -133,19 +114,19 @@ export function App() {
     loaded.current = true;
   }, [projects]);
 
-  // Coming back to the library restores the focused card and the scroll position.
+  // The page scrolls as a whole. Coming back to the library restores the focused card and the scroll position.
   useLayoutEffect(() => {
     if (openId !== null) {
-      main.current!.scrollTop = 0;
+      document.documentElement.scrollTop = 0;
     } else if (leftLibraryAt.current) {
       const { projectId, scroll } = leftLibraryAt.current;
       document.getElementById(`project-${projectId}`)?.focus();
-      main.current!.scrollTop = scroll;
+      document.documentElement.scrollTop = scroll;
     }
   }, [openId]);
 
   function openProject(projectId: number) {
-    if (openId === null) leftLibraryAt.current = { projectId, scroll: main.current!.scrollTop };
+    if (openId === null) leftLibraryAt.current = { projectId, scroll: document.documentElement.scrollTop };
     setFailure(null);
     setDialog(null);
     setOpenId(projectId);
@@ -159,7 +140,7 @@ export function App() {
   /** Changes what the library lists, and leaves the workspace if one is open. */
   function browse(change: Partial<Query>) {
     leftLibraryAt.current = null;
-    main.current!.scrollTop = 0;
+    document.documentElement.scrollTop = 0;
     setQuery({ ...query, ...change });
     showLibrary();
   }
@@ -176,79 +157,82 @@ export function App() {
     openProject(projectId);
     // Resume also sits under the pointer in the workspace: the pause absorbs a double-click.
     const pause = new Promise((done) => setTimeout(done, 500));
-    await saveThenReload(() => api.resumeProject(projectId));
+    await saveThenReload(() => api.resumeProject(projectId), "", projectId);
     await pause;
     setResuming(false);
   }
 
   const project = projects?.find((p) => p.id === openId);
-  const appWindow = getCurrentWindow();
 
   const actions: ProjectActions = {
-    onOpen: ({ id }) => morphCover(id, () => openProject(id)),
-    onMenu: (project) => setDialog({ kind: "menu", project }),
+    onOpen: ({ id }) => openProject(id),
     onResume: ({ id }) => resume(id),
-    onOpenFolder: ({ id }) => run(() => api.openFolder(id)),
+    onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
     onArchive: ({ id, archived }) =>
       saveThenReload(() => api.setArchived(id, !archived), archived ? "Project restored" : "Project archived"),
-    onEdit: (project) => setDialog({ kind: "edit", project }),
+    onEdit: (project) => setDialog({ kind: "project", project }),
     onRemove: (project) => setDialog({ kind: "remove", project }),
   };
 
+  const uncategorizedRow = { id: uncategorized, name: "Uncategorized" };
   return (
-    <div className={drawer ? "app drawer" : "app"}>
+    <>
       {/* Any choice in the drawer closes it. */}
-      <aside ref={rail} onClick={(e) => (e.target as Element).closest("button") && setDrawer(false)}>
-        <button className="logo-link" aria-label="UnFold, go to library" onClick={showLibrary}>
-          <Logo />
+      <aside
+        ref={sidebar}
+        className={drawer ? "open" : ""}
+        onClick={(e) => (e.target as Element).closest("button") && setDrawer(false)}
+      >
+        <button className="logo" aria-label="UnFold, go to library" onClick={() => browse({ view: "library", ...noFilters })}>
+          <img src={logo} alt="" />
+          nFold
         </button>
         <nav aria-label="Main">
           {navigation.map(({ view, label, Icon }) => (
             <button
               key={view}
-              className="nav-item"
-              aria-current={query.view === view && query.categoryId === null ? "page" : undefined}
-              aria-label={label}
-              title={label}
+              className={query.view === view ? "on" : ""}
+              aria-current={query.view === view ? "page" : undefined}
               onClick={() => browse({ view, ...noFilters })}
             >
-              <Icon /> <span>{label}</span>
+              <Icon />
+              {label}
             </button>
           ))}
         </nav>
-        <section className="categories" aria-labelledby="categories">
-          <div className="categories-heading">
-            <h2 id="categories">Categories</h2>
-            <button
-              className="icon"
-              aria-label="Edit categories"
-              title="Edit categories"
-              onClick={() => setDialog({ kind: "categories" })}
-            >
-              <Pencil />
-            </button>
-          </div>
-          {categories.map(({ id, name, color }) => (
+        <hr />
+        <small id="categories">CATEGORIES</small>
+        <nav aria-labelledby="categories">
+          {[...categories, uncategorizedRow].map(({ id, name }, i) => (
             <button
               key={id}
-              className="nav-item"
+              className={query.categoryId === id ? "active" : ""}
               aria-pressed={query.categoryId === id}
-              aria-label={name}
-              title={name}
-              onClick={() => browse({ view: "library", categoryId: query.categoryId === id ? null : id })}
+              onClick={() => browse({ categoryId: query.categoryId === id ? null : id })}
             >
-              <Dot color={color} /> <span className="truncate">{name}</span>
+              <Dot color={`hsl(${(265 + i * 221) % 360} 80% 70%)`} />
+              {name}
             </button>
           ))}
-        </section>
+        </nav>
+        <button className="manage" onClick={() => setDialog({ kind: "categories" })}>
+          <Tags />
+          Manage categories
+        </button>
       </aside>
-
       {drawer && <div className="shade" onClick={() => setDrawer(false)} />}
 
-      <div className="content">
-        <div className="top-bar" data-tauri-drag-region>
-          <button ref={menuButton} className="icon menu-button" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer(!drawer)}>
+      <main ref={main}>
+        <header>
+          <button
+            ref={menuButton}
+            className="menu-button"
+            title="Menu"
+            aria-label="Menu"
+            aria-expanded={drawer}
+            onClick={() => setDrawer(true)}
+          >
             <Menu />
           </button>
           <label className="search">
@@ -257,111 +241,94 @@ export function App() {
               ref={search}
               type="search"
               aria-label="Search projects"
-              placeholder="Search projects"
+              placeholder="Search projects or next steps"
               value={query.text}
               onChange={(e) => browse({ text: e.target.value })}
             />
             <kbd aria-hidden>Ctrl K</kbd>
           </label>
-          <button className="window-button" aria-label="Minimize" onClick={() => appWindow.minimize()}>
-            <Minus />
+          <button className="primary" onClick={() => setDialog({ kind: "project" })}>
+            <Plus />
+            New project
           </button>
-          <button className="window-button" aria-label="Maximize or restore" onClick={() => appWindow.toggleMaximize()}>
-            <Square />
-          </button>
-          <button aria-label="Close UnFold" className="window-button close" onClick={() => appWindow.close()}>
-            <X />
-          </button>
-        </div>
+        </header>
 
-        <main ref={main}>
-          {failure && (
-            <div className="notice" role="alert">
-              <p>{failure.message}</p>
-              <button className="outlined" onClick={failure.retry}>Retry</button>
-              <button className="icon" aria-label="Dismiss" onClick={() => setFailure(null)}>
-                <X />
+        {failure && (
+          <div className="line" role="alert">
+            <span>{failure.message}</span>
+            {failure.moved && (
+              <button
+                onClick={() => {
+                  setFailure(null);
+                  setDialog({ kind: "project", project: failure.moved });
+                }}
+              >
+                Locate folder
               </button>
-            </div>
-          )}
-          {project ? (
-            <Workspace
-              key={project.id}
-              project={project}
+            )}
+            <button onClick={failure.retry}>Retry</button>
+            <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
+              <X />
+            </button>
+          </div>
+        )}
+
+        {project ? (
+          <Workspace
+            key={project.id}
+            project={project}
+            backLabel={navigation.find(({ view }) => view === query.view)!.label}
+            resuming={resuming}
+            actions={actions}
+            run={run}
+            onCopyPath={() =>
+              run(async () => {
+                await navigator.clipboard.writeText(project.rootPath);
+                setToast({ text: "Path copied" });
+              })
+            }
+            onBack={showLibrary}
+            onWrapUp={(checkpoint) => {
+              const { progress, nextStep } = checkpoint ?? project;
+              setDialog({
+                kind: "wrapUp",
+                initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status },
+              });
+            }}
+          />
+        ) : (
+          projects && (
+            <Library
+              projects={projects}
+              query={query}
+              categoryName={[...categories, uncategorizedRow].find(({ id }) => id === query.categoryId)?.name}
+              layout={layout}
               resuming={resuming}
               actions={actions}
-              run={run}
-              onCopyPath={() =>
-                run(async () => {
-                  await navigator.clipboard.writeText(project.rootPath);
-                  setToast({ text: "Path copied" });
-                })
-              }
-              onBack={() => morphCover(project.id, showLibrary)}
-              onWrapUp={() =>
-                setDialog({
-                  kind: "wrapUp",
-                  initial: {
-                    progress: project.progress ?? "",
-                    nextStep: project.nextStep ?? "",
-                    status: project.status,
-                  },
-                })
-              }
-              onRead={(checkpoint) => setDialog({ kind: "checkpoint", checkpoint })}
+              onQuery={(change) => setQuery({ ...query, ...change })}
+              onLayout={(layout) => {
+                localStorage.layout = layout;
+                setLayout(layout);
+              }}
+              onNew={() => setDialog({ kind: "project" })}
             />
-          ) : (
-            projects && (
-              <Library
-                projects={projects}
-                query={query}
-                categoryName={categories.find(({ id }) => id === query.categoryId)?.name}
-                layout={layout}
-                resuming={resuming}
-                actions={actions}
-                onQuery={(change) => setQuery({ ...query, ...change })}
-                onLayout={(layout) => {
-                  localStorage.layout = layout;
-                  flushSync(() => setLayout(layout));
-                  if (reducedMotion()) return;
-                  main.current!.querySelector(".grid, .list")?.animate(
-                    [
-                      { opacity: 0.3, transform: "translateY(6px)" },
-                      { opacity: 1, transform: "none" },
-                    ],
-                    240,
-                  );
-                }}
-                onNew={() => setDialog({ kind: "newProject" })}
-              />
-            )
-          )}
-        </main>
-      </div>
+          )
+        )}
+      </main>
 
       <output className="toast">{toast.text}</output>
 
-      {dialog?.kind === "menu" && (
-        <ProjectMenu project={dialog.project} actions={actions} onClose={() => setDialog(null)} />
-      )}
-      {dialog?.kind === "newProject" && (
-        <NewProjectDialog
+      {dialog?.kind === "project" && (
+        <ProjectDialog
+          project={dialog.project}
+          defaultCover={(projects?.length ?? 0) % coverCount}
           categories={categories}
           onClose={() => setDialog(null)}
           onOpenExisting={openProject}
-          onCreated={(id) => {
-            openProject(id);
-            setToast({ text: "Project saved" });
-            run(reload);
+          onSaved={(id) => {
+            if (!dialog.project) openProject(id);
+            closeDialogAnd(reload, "Project saved");
           }}
-        />
-      )}
-      {dialog?.kind === "edit" && (
-        <EditProjectDialog
-          project={dialog.project}
-          categories={categories}
-          onClose={() => setDialog(null)}
-          onSaved={() => closeDialogAnd(reload, "Project saved")}
         />
       )}
       {dialog?.kind === "remove" && (
@@ -393,28 +360,6 @@ export function App() {
           onSaved={() => closeDialogAnd(reload, "Checkpoint saved")}
         />
       )}
-      {dialog?.kind === "checkpoint" && project && (
-        <Dialog title="Checkpoint" onClose={() => setDialog(null)}>
-          <div className="dialog-body">
-            <small>{new Date(dialog.checkpoint.createdAt).toLocaleString()}</small>
-            <p className="notes">{dialog.checkpoint.progress || "No progress note"}</p>
-            <strong>Next step</strong>
-            <p>{dialog.checkpoint.nextStep || "None"}</p>
-          </div>
-          <footer>
-            <button onClick={() => setDialog(null)}>Cancel</button>
-            <button
-              className="primary"
-              onClick={() => {
-                const { progress, nextStep } = dialog.checkpoint;
-                setDialog({ kind: "wrapUp", initial: { progress, nextStep, status: project.status } });
-              }}
-            >
-              Reuse as draft
-            </button>
-          </footer>
-        </Dialog>
-      )}
-    </div>
+    </>
   );
 }

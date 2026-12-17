@@ -15,20 +15,20 @@ export function WrapUpDialog({ project, initial, onClose, onSaved }: Props) {
     <FormDialog
       title="Wrap up"
       dirty={dirty}
+      complete={Boolean(draft.progress.trim() || draft.nextStep.trim())}
       submitLabel="Save checkpoint"
       onSave={() => api.saveCheckpoint(project.id, draft)}
       onSaved={onSaved}
       onClose={onClose}
     >
-      <strong>{project.name}</strong>
       <Field label="Where I left off">
-        <textarea rows={4} value={draft.progress} onChange={(e) => change({ progress: e.target.value })} />
+        <textarea rows={5} value={draft.progress} onChange={(e) => change({ progress: e.target.value })} />
       </Field>
       <Field label="Next step">
         <input value={draft.nextStep} onChange={(e) => change({ nextStep: e.target.value })} />
       </Field>
-      <StatusField label="Project status" value={draft.status} onChange={(status) => change({ status })} />
-      <small>Your apps will stay open.</small>
+      <StatusField value={draft.status} onChange={(status) => change({ status })} />
+      <small>Your applications will stay open.</small>
     </FormDialog>
   );
 }

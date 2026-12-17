@@ -7,21 +7,22 @@ import cover5 from "./covers/5.png";
 import hero0 from "./covers/hero-0.png";
 
 const covers = [cover0, cover1, cover2, cover3, cover4, cover5];
+export const coverCount = covers.length;
 
 /** Decorative. The first cover has a larger version for the hero. */
 export function Cover({ index, hero = false }: { index: number; hero?: boolean }) {
-  return <img className="cover" src={hero && index === 0 ? hero0 : covers[index]} alt="" draggable={false} />;
+  return <img className="art" src={hero && index === 0 ? hero0 : covers[index]} alt="" draggable={false} />;
 }
 
 export function CoverField({ value, onChange }: { value: number; onChange: (cover: number) => void }) {
   return (
-    <div className="swatches" role="group" aria-label="Cover">
+    <div className="covers" role="group" aria-label="Cover">
       {covers.map((_, index) => (
         <button
           key={index}
           type="button"
-          className="swatch"
           aria-label={`Cover ${index + 1}`}
+          title={`Cover ${index + 1}`}
           aria-pressed={index === value}
           onClick={() => onChange(index)}
         >

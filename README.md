@@ -8,7 +8,7 @@
 
 A Windows desktop app that remembers your projects, where you stopped and what to do next.
 
-![UnFold's project library, with Storefront ready to resume and six project cards](docs/images/library.png)
+![UnFold's project library, with Storefront ready to resume and six project cards](images/library.png)
 
 </div>
 
@@ -16,14 +16,14 @@ Coming back to a project after two weeks usually starts with the same questions:
 
 ## What it does
 
-- **Keeps your projects together.** Point UnFold at a folder you already use. It never renames, moves or edits your files.
+- **Keeps your projects together.** Point UnFold at a folder you already use. It never renames, moves or edits your files, and if you move the folder you can point the project at its new place.
 - **Starts with the next step.** Each project shows what to do next and where you left off.
 - **Finds things quickly.** Search with Ctrl+K, filter by category or status, star favorites and archive what's finished.
 - **Keeps every checkpoint.** Browse the history, or reuse an old checkpoint as a new draft.
 - **Gets you back to work.** Open the project's folder or a terminal in the right place with one click.
 - **Stays on your computer.** There is no account, cloud or tracking. Everything is in a local SQLite file.
 
-![The Storefront workspace, showing its next step, latest checkpoint and history](docs/images/workspace.png)
+![The Storefront workspace, showing its next step, latest checkpoint and history](images/workspace.png)
 
 ## Status
 
@@ -55,14 +55,12 @@ Built with [Tauri 2](https://tauri.app), Rust, SQLx and SQLite, with a React and
 | [`src-tauri/src/library.rs`](src-tauri/src/library.rs) | Projects, checkpoints and their rules |
 | [`src-tauri/src/platform.rs`](src-tauri/src/platform.rs) | Everything that talks to Windows |
 | [`src-tauri/migrations/`](src-tauri/migrations) | The database schema |
-| [`docs/`](docs/PRD.md) | Requirements, interaction guide and mockups |
+| [`notices/`](notices) | Licenses of Geist, Lucide and React |
 
 Check your changes:
 
 ```powershell
-pnpm build
-pnpm test
-cargo test --manifest-path src-tauri/Cargo.toml
+pnpm check
 ```
 
 The tests use temporary folders and never open a window.

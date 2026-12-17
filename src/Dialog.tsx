@@ -3,48 +3,13 @@ import { X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type AppError, toAppError } from "./api";
 
-/** A modal built on <dialog>, which traps focus and gives it back to the invoking control. */
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  // A layout effect closes the dialog while it is still in the page, so focus can return.
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    dialog.querySelector<HTMLElement>("input, textarea")?.focus();
-    return () => dialog.close();
-  }, []);
-
-  return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        e.preventDefault();
-        onClose();
-      }}
-    >
-      <header>
-        <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
-          <X />
-        </button>
-      </header>
-      {children}
-    </dialog>
-  );
-}
-
-type FormDialogProps = {
+type Props = {
   title: string;
   dirty: boolean;
   submitLabel: string;
+  /** What is still missing keeps the submit button off. */
+  complete?: boolean;
+  danger?: boolean;
   errorAction?: ReactNode;
   /** Must only save: if it throws, the draft stays open and the user can retry. */
   onSave: () => Promise<void>;
@@ -53,13 +18,27 @@ type FormDialogProps = {
   children: ReactNode;
 };
 
-/** A form that never drops a draft silently: closing it or the window offers Save, Discard or Stay. */
-export function FormDialog(props: FormDialogProps) {
-  const form = useRef<HTMLFormElement>(null);
+/**
+ * A modal form that never drops a draft silently: closing it or the window offers Save, Discard or Stay.
+ * <dialog> traps focus and gives it back to the invoking control.
+ */
+export function FormDialog({ complete = true, ...props }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const alert = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   const [leaving, setLeaving] = useState<"dialog" | "app" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
+
+  const focusField = () => dialog.current!.querySelector<HTMLElement>("input, textarea")?.focus();
+
+  // A layout effect closes the dialog while it is still in the page, so focus can return.
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    focusField();
+    return () => element.close();
+  }, []);
 
   const dirty = useRef(props.dirty);
   useEffect(() => {
@@ -88,7 +67,7 @@ export function FormDialog(props: FormDialogProps) {
 
   function stay() {
     setLeaving(null);
-    form.current?.querySelector<HTMLElement>("input, textarea")?.focus();
+    focusField();
   }
 
   async function submit(event: FormEvent) {
@@ -109,19 +88,37 @@ export function FormDialog(props: FormDialogProps) {
   }
 
   return (
-    <Dialog title={props.title} onClose={close}>
-      <form ref={form} onSubmit={submit} onInvalidCapture={() => setLeaving(null)}>
-        <div className="dialog-body">{props.children}</div>
+    <dialog
+      ref={dialog}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        close();
+      }}
+    >
+      <form onSubmit={submit} onInvalidCapture={() => setLeaving(null)}>
+        <div className="line">
+          <h2 id={titleId}>{props.title}</h2>
+          <button type="button" title="Close" aria-label="Close" disabled={busy} onClick={close}>
+            <X />
+          </button>
+        </div>
+        {props.children}
+        {error && props.errorAction}
         {error && (
-          <div ref={alert} className="notice" role="alert" tabIndex={-1}>
-            <p>{error.message}</p>
-            {props.errorAction}
+          <div ref={alert} role="alert" tabIndex={-1}>
+            {error.message}
           </div>
         )}
         {/* The keys stop React from turning the clicked "Stay" button into the submit button. */}
         {leaving ? (
-          <footer key="leaving" role="group" aria-label="Unsaved changes">
-            <p>You have unsaved changes.</p>
+          <div key="leaving" className="line leaving" role="group" aria-label="Unsaved changes">
+            <span>You have unsaved changes.</span>
             <button type="button" autoFocus onClick={stay}>
               Stay
             </button>
@@ -132,21 +129,21 @@ export function FormDialog(props: FormDialogProps) {
             >
               Discard
             </button>
-            <button className="primary" disabled={busy}>
+            <button className="primary" disabled={busy || !complete}>
               Save
             </button>
-          </footer>
+          </div>
         ) : (
-          <footer key="editing">
+          <div key="editing" className="line">
             <button type="button" disabled={busy} onClick={close}>
               Cancel
             </button>
-            <button className="primary" disabled={busy}>
+            <button className={props.danger ? "danger" : "primary"} disabled={busy || !complete}>
               {error?.kind === "storage" ? "Retry" : props.submitLabel}
             </button>
-          </footer>
+          </div>
         )}
       </form>
-    </Dialog>
+    </dialog>
   );
 }
