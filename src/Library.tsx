@@ -1,20 +1,25 @@
-import { ArrowLeft, Folder, LayoutGrid, List, Play, Plus } from "lucide-react";
+import { FolderOpen, LayoutGrid, List, Plus } from "lucide-react";
 import { type Project, type Status, statuses } from "./api";
 import { Cover } from "./Cover";
-import { MenuButton, type ProjectActions } from "./ProjectMenu";
+import { Hero } from "./Hero";
+import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { StatusBadge, Time, statusLabel } from "./ui";
 
 export type Query = {
   view: "library" | "favorites" | "archive";
   text: string;
+  /** `null` shows every category, and `uncategorized` the projects without one. */
   categoryId: number | null;
   status: Status | null;
   sort: "recent" | "name";
 };
 
+/** Real category IDs start at 1. */
+export const uncategorized = 0;
+
 export const noFilters = { text: "", categoryId: null, status: null };
 
-const isFiltered = (query: Query) => Boolean(query.text.trim() || query.categoryId || query.status);
+const isFiltered = (query: Query) => Boolean(query.text.trim() || query.categoryId !== null || query.status);
 
 /** `projects` arrives newest activity first, so "recent" keeps the order. */
 export function findProjects(projects: Project[], query: Query) {
@@ -23,7 +28,7 @@ export function findProjects(projects: Project[], query: Query) {
     (project) =>
       project.archived === (query.view === "archive") &&
       (query.view !== "favorites" || project.favorite) &&
-      (query.categoryId === null || project.categoryId === query.categoryId) &&
+      (query.categoryId === null || (project.categoryId ?? uncategorized) === query.categoryId) &&
       (query.status === null || project.status === query.status) &&
       (project.name.toLowerCase().includes(text) || (project.nextStep ?? "").toLowerCase().includes(text)),
   );
@@ -31,12 +36,10 @@ export function findProjects(projects: Project[], query: Query) {
 }
 
 const views = {
-  library: { title: "Project library", empty: "Your projects are all archived." },
-  favorites: { title: "Favorites", empty: "Add a project to your favorites from its actions menu." },
-  archive: { title: "Archive", empty: "Projects you archive wait here until you restore them." },
+  library: { title: "Project library", empty: "Your active library is empty." },
+  favorites: { title: "Favorites", empty: "Star a project to add it here." },
+  archive: { title: "Archive", empty: "No archived projects." },
 };
-
-const summary = (project: Project) => project.nextStep || project.progress || "No checkpoint yet";
 
 type Props = {
   projects: Project[];
@@ -52,19 +55,6 @@ type Props = {
 
 export function Library(props: Props) {
   const { projects, query, categoryName, layout, resuming, actions, onQuery, onLayout, onNew } = props;
-  if (projects.length === 0) {
-    return (
-      <section className="empty">
-        <Cover index={0} hero />
-        <h1 tabIndex={-1}>Pick up where you left off</h1>
-        <p>Choose a folder you already work in. UnFold remembers your place and never changes your files.</p>
-        <button className="primary" onClick={onNew}>
-          <Plus /> Add your first project
-        </button>
-      </section>
-    );
-  }
-
   const found = findProjects(projects, query);
   const filtered = isFiltered(query);
   const latest =
@@ -73,133 +63,120 @@ export function Library(props: Props) {
     projects.find((project) => !project.archived && project.status !== "completed");
 
   return (
-    <>
-      <div className="page-heading">
-        <h1 tabIndex={-1}>{categoryName ?? views[query.view].title}</h1>
-        <button className="primary" onClick={onNew}>
-          <Plus /> New project
-        </button>
-      </div>
+    <div className="enter">
+      <h1 tabIndex={-1}>{views[query.view].title}</h1>
 
       {latest && (
-        <section className="hero" aria-label={`Continue ${latest.name}`}>
-          <Cover index={latest.cover} hero />
-          <p className="eyebrow">
-            Continue &nbsp; · &nbsp; <Time at={latest.lastActivityAt} />
-          </p>
-          <h2>{latest.name}</h2>
-          <p className="next truncate">
-            {latest.nextStep && <span>Next</span>} {summary(latest)}
-          </p>
-          <div className="actions">
-            <button className="primary" aria-disabled={resuming} onClick={() => actions.onResume(latest)}>
-              <Play fill="currentColor" /> Resume
-            </button>
-            <button
-              className="icon outlined"
-              aria-label="Open folder"
-              title="Open folder"
-              onClick={() => actions.onOpenFolder(latest)}
-            >
-              <Folder />
-            </button>
-            <span className="profile">Project folder</span>
-          </div>
-        </section>
+        <Hero project={latest} eyebrow="CONTINUE" title={<h2>{latest.name}</h2>}>
+          <ResumeButton project={latest} actions={actions} resuming={resuming} />
+          <button onClick={() => actions.onOpen(latest)}>View workspace</button>
+        </Hero>
       )}
 
-      <div className="toolbar">
-        <h2>{query.text.trim() || query.status ? `Results (${found.length})` : "All projects"}</h2>
+      <div className="line">
+        <h2>{categoryName ?? (filtered ? "Results" : "All projects")}</h2>
         <span role="status" className="sr-only">
           {found.length === 1 ? "1 project" : `${found.length} projects`}
         </span>
-        <div className="toolbar-controls">
-          {filtered && (
-            <button className="outlined" onClick={() => onQuery(noFilters)}>
-              Clear filters
-            </button>
-          )}
-          <select
-            aria-label="Status"
-            value={query.status ?? ""}
-            onChange={(e) => onQuery({ status: (e.target.value || null) as Status | null })}
+        {filtered && <button onClick={() => onQuery(noFilters)}>Clear filters</button>}
+        <select
+          aria-label="Filter by status"
+          value={query.status ?? ""}
+          onChange={(e) => onQuery({ status: (e.target.value || null) as Status | null })}
+        >
+          <option value="">All statuses</option>
+          {statuses.map((status) => (
+            <option key={status} value={status}>
+              {statusLabel[status]}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Sort by"
+          value={query.sort}
+          onChange={(e) => onQuery({ sort: e.target.value as Query["sort"] })}
+        >
+          <option value="recent">Recent</option>
+          <option value="name">Name</option>
+        </select>
+        <div className="tools" role="group" aria-label="Layout">
+          <button
+            title="Grid"
+            aria-label="Grid"
+            aria-pressed={layout === "grid"}
+            className={layout === "grid" ? "on" : ""}
+            onClick={() => onLayout("grid")}
           >
-            <option value="">Status</option>
-            {statuses.map((status) => (
-              <option key={status} value={status}>
-                {statusLabel[status]}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Sort by"
-            value={query.sort}
-            onChange={(e) => onQuery({ sort: e.target.value as Query["sort"] })}
+            <LayoutGrid />
+          </button>
+          <button
+            title="List"
+            aria-label="List"
+            aria-pressed={layout === "list"}
+            className={layout === "list" ? "on" : ""}
+            onClick={() => onLayout("list")}
           >
-            <option value="recent">Recent</option>
-            <option value="name">Name</option>
-          </select>
-          <div className="toggle" role="group" aria-label="Layout">
-            <button aria-label="Grid" title="Grid" aria-pressed={layout === "grid"} onClick={() => onLayout("grid")}>
-              <LayoutGrid />
-            </button>
-            <button aria-label="List" title="List" aria-pressed={layout === "list"} onClick={() => onLayout("list")}>
-              <List />
-            </button>
-          </div>
+            <List />
+          </button>
         </div>
       </div>
 
-      {found.length === 0 ? (
-        <div className="empty">
-          <h2>{filtered ? "No matching projects" : "Nothing here yet"}</h2>
-          {!filtered && <p>{views[query.view].empty}</p>}
-          <button className="outlined" onClick={() => onQuery({ view: "library", ...noFilters })}>
-            <ArrowLeft /> Back to library
+      {projects.length === 0 ? (
+        <section className="line">
+          Choose a folder you already work in. UnFold never changes your files.
+          <button className="primary" onClick={onNew}>
+            <Plus />
+            Add your first project
           </button>
-        </div>
+        </section>
       ) : (
-        <div className={layout}>
-          {layout === "list" && (
-            <div className="list-head" aria-hidden>
-              <span>Project</span>
-              <span>Next step</span>
-              <span>Status</span>
-              <span>Last active</span>
-            </div>
-          )}
-          <ul>
-            {found.map((project) => (
-              <ProjectCard key={project.id} project={project} actions={actions} />
-            ))}
-          </ul>
-        </div>
+        found.length === 0 && (
+          <section>
+            {filtered ? "No matching projects. Try clearing the filters." : views[query.view].empty}
+          </section>
+        )
       )}
-    </>
+
+      <div className={layout}>
+        {found.map((project) => (
+          <ProjectCard key={project.id} project={project} resuming={resuming} actions={actions} />
+        ))}
+      </div>
+    </div>
   );
 }
 
 /** The same markup serves the grid and the list; CSS lays it out. */
-function ProjectCard({ project, actions }: { project: Project; actions: ProjectActions }) {
+function ProjectCard(props: { project: Project; resuming: boolean; actions: ProjectActions }) {
+  const { project, resuming, actions } = props;
   return (
-    <li className="card">
-      <Cover index={project.cover} />
-      <div className="card-body">
-        <div className="card-title">
-          <h3>
-            {/* Its ::after covers the whole card, so one real button makes the card clickable. */}
-            <button id={`project-${project.id}`} className="card-link" onClick={() => actions.onOpen(project)}>
-              {project.name}
-            </button>
-          </h3>
-          <MenuButton project={project} actions={actions} />
-        </div>
-        <p className="truncate">{summary(project)}</p>
-        <div className="meta">
-          <StatusBadge status={project.status} />
-          <Time at={project.lastActivityAt} />
-        </div>
+    <article>
+      <button id={`project-${project.id}`} className="card" title="Open workspace" onClick={() => actions.onOpen(project)}>
+        <Cover index={project.cover} />
+        <b>{project.name}</b> <span className="snippet">{project.nextStep || project.progress || "No checkpoint yet"}</span>{" "}
+        <small>
+          {project.categoryName ?? "Uncategorized"} · <Time at={project.lastActivityAt} />
+        </small>{" "}
+        <StatusBadge status={project.status} />
+      </button>
+      {!project.archived && (
+        <button
+          className="shortcut"
+          title="Open folder"
+          aria-label={`Open folder of ${project.name}`}
+          onClick={() => actions.onOpenFolder(project)}
+        >
+          <FolderOpen />
+        </button>
+      )}
+      <div className="line">
+        {project.archived ? (
+          <button onClick={() => actions.onArchive(project)}>Restore</button>
+        ) : (
+          <ResumeButton project={project} actions={actions} resuming={resuming} label={`Resume ${project.name}`} />
+        )}
+        <ProjectTools project={project} actions={actions} />
       </div>
-    </li>
+    </article>
   );
 }

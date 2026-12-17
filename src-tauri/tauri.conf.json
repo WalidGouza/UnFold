@@ -13,13 +13,12 @@
     "windows": [
       {
         "title": "UnFold",
-        "width": 1280,
-        "height": 800,
+        "width": 1220,
+        "height": 810,
         "minWidth": 480,
         "minHeight": 480,
-        "decorations": false,
         "visible": false,
-        "backgroundColor": "#0E101B"
+        "backgroundColor": "#0E0F18"
       }
     ],
     "security": {

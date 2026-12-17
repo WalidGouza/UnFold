@@ -5,7 +5,7 @@ mod platform;
 use std::{fs, path::PathBuf};
 
 use error::Result;
-use library::{Category, CategoryEdit, Checkpoint, Library, NewProject, Project, Status};
+use library::{Category, CategoryEdit, Checkpoint, Library, Project, ProjectForm, Status};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -27,22 +27,21 @@ async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
 }
 
 #[tauri::command]
-async fn create_project(library: State<'_, Library>, project: NewProject) -> Result<i64> {
-    library.create_project(project).await
+async fn create_project(
+    library: State<'_, Library>,
+    project: ProjectForm,
+    next_step: String,
+) -> Result<i64> {
+    library.create_project(project, &next_step).await
 }
 
 #[tauri::command]
 async fn update_project(
     library: State<'_, Library>,
     project_id: i64,
-    name: String,
-    category_id: Option<i64>,
-    status: Status,
-    cover: i64,
+    project: ProjectForm,
 ) -> Result<()> {
-    library
-        .update_project(project_id, &name, category_id, status, cover)
-        .await
+    library.update_project(project_id, project).await
 }
 
 #[tauri::command]

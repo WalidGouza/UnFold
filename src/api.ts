@@ -25,17 +25,14 @@ export type Project = {
 
 export type Checkpoint = { id: number; progress: string; nextStep: string; createdAt: number };
 
-export type NewProject = {
+export type ProjectForm = {
   name: string;
   rootPath: string;
   categoryId: number | null;
   status: Status;
   cover: number;
-  nextStep: string;
   allowDuplicate: boolean;
 };
-
-export type ProjectChanges = Pick<Project, "name" | "categoryId" | "status" | "cover">;
 
 export type Draft = { progress: string; nextStep: string; status: Status };
 
@@ -53,9 +50,10 @@ export const api = {
   saveCategories: (categories: { id: number | null; name: string }[]) =>
     invoke<void>("save_categories", { categories }),
   listProjects: () => invoke<Project[]>("list_projects"),
-  createProject: (project: NewProject) => invoke<number>("create_project", { project }),
-  updateProject: (projectId: number, changes: ProjectChanges) =>
-    invoke<void>("update_project", { projectId, ...changes }),
+  createProject: (project: ProjectForm, nextStep: string) =>
+    invoke<number>("create_project", { project, nextStep }),
+  updateProject: (projectId: number, project: ProjectForm) =>
+    invoke<void>("update_project", { projectId, project }),
   setFavorite: (projectId: number, favorite: boolean) => invoke<void>("set_favorite", { projectId, favorite }),
   setArchived: (projectId: number, archived: boolean) => invoke<void>("set_archived", { projectId, archived }),
   removeProject: (projectId: number) => invoke<void>("remove_project", { projectId }),

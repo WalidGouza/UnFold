@@ -11,7 +11,7 @@ pub enum AppError {
     Duplicate { id: i64, name: String },
     #[error("This project no longer exists.")]
     NotFound,
-    #[error("Restore this project before resuming it.")]
+    #[error("This project is archived. Restore it first.")]
     Archived,
     #[error("Windows couldn't open it. {0}")]
     Launch(#[from] std::io::Error),

@@ -74,15 +74,15 @@ pub struct Checkpoint {
     pub created_at: i64,
 }
 
+/// What the user fills in to create or edit a project.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NewProject {
+pub struct ProjectForm {
     pub name: String,
     pub root_path: String,
     pub category_id: Option<i64>,
     pub status: Status,
     pub cover: i64,
-    pub next_step: String,
     /// Set once the user has seen the duplicate warning and chosen to continue.
     pub allow_duplicate: bool,
 }
@@ -122,6 +122,11 @@ impl Library {
             let name = edit.name.trim();
             if name.is_empty() {
                 return Err(AppError::Invalid("Enter a name for each category."));
+            }
+            if name.eq_ignore_ascii_case("uncategorized") {
+                return Err(AppError::Invalid(
+                    "Uncategorized is already used for projects without a category.",
+                ));
             }
             if !seen.insert(name.to_lowercase()) {
                 return Err(AppError::Invalid("Two categories have the same name."));
@@ -185,16 +190,12 @@ impl Library {
         .await?)
     }
 
-    pub async fn create_project(&self, new: NewProject) -> Result<i64> {
+    pub async fn create_project(&self, new: ProjectForm, next_step: &str) -> Result<i64> {
         let name = project_name(&new.name)?;
-        let next_step = one_line(&new.next_step)?;
-        let root = normalize_root(&new.root_path)?;
-        if !new.allow_duplicate {
-            self.reject_duplicate(&root).await?;
-        }
-        let root = root.to_str().ok_or(AppError::Invalid(
-            "This folder path contains characters UnFold can't store.",
-        ))?;
+        let next_step = one_line(next_step)?;
+        let root = self
+            .new_root(&new.root_path, new.allow_duplicate, None)
+            .await?;
 
         let now = now_ms();
         // If any `?` below returns early, `tx` is dropped and SQLite rolls everything back.
@@ -222,28 +223,33 @@ impl Library {
 
     // None of the changes below count as activity, so they leave last_activity_at alone.
 
-    pub async fn update_project(
-        &self,
-        project_id: i64,
-        name: &str,
-        category_id: Option<i64>,
-        status: Status,
-        cover: i64,
-    ) -> Result<()> {
-        let result = sqlx::query(
-            "UPDATE projects SET name = ?, category_id = ?, status = ?, cover = ? WHERE id = ?",
+    /// Changing the folder only points UnFold at another one. Nothing on disk moves.
+    pub async fn update_project(&self, project_id: i64, edit: ProjectForm) -> Result<()> {
+        let name = project_name(&edit.name)?;
+        let mut root = self.active_root(project_id).await?;
+        // An unchanged folder isn't checked, so a project can be edited while its drive is away.
+        if edit.root_path != root {
+            root = self
+                .new_root(&edit.root_path, edit.allow_duplicate, Some(project_id))
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE projects SET name = ?, root_path = ?, category_id = ?, status = ?, cover = ?
+             WHERE id = ?",
         )
-        .bind(project_name(name)?)
-        .bind(category_id)
-        .bind(status)
-        .bind(cover)
+        .bind(name)
+        .bind(root)
+        .bind(edit.category_id)
+        .bind(edit.status)
+        .bind(edit.cover)
         .bind(project_id)
         .execute(&self.db)
         .await?;
-        found(result)
+        Ok(())
     }
 
     pub async fn set_favorite(&self, project_id: i64, favorite: bool) -> Result<()> {
+        self.active_root(project_id).await?;
         let result = sqlx::query("UPDATE projects SET favorite = ? WHERE id = ?")
             .bind(favorite)
             .bind(project_id)
@@ -294,16 +300,15 @@ impl Library {
                 "Write where you left off or a next step.",
             ));
         }
+        self.active_root(project_id).await?;
         let now = now_ms();
         let mut tx = self.db.begin().await?;
-        let result =
-            sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
-                .bind(status)
-                .bind(now)
-                .bind(project_id)
-                .execute(&mut *tx)
-                .await?;
-        found(result)?;
+        sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
+            .bind(status)
+            .bind(now)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
         insert_checkpoint(&mut tx, project_id, progress, next_step, now).await?;
         tx.commit().await?;
         Ok(())
@@ -321,14 +326,6 @@ impl Library {
 
     /// Without launch profiles, Resume opens the project folder and counts as activity.
     pub async fn resume(&self, project_id: i64) -> Result<()> {
-        let archived: Option<bool> =
-            sqlx::query_scalar("SELECT archived FROM projects WHERE id = ?")
-                .bind(project_id)
-                .fetch_optional(&self.db)
-                .await?;
-        if archived == Some(true) {
-            return Err(AppError::Archived);
-        }
         self.open_folder(project_id).await?;
         sqlx::query("UPDATE projects SET last_activity_at = ? WHERE id = ?")
             .bind(now_ms())
@@ -339,24 +336,51 @@ impl Library {
     }
 
     async fn accessible_root(&self, project_id: i64) -> Result<PathBuf> {
-        let root: String = sqlx::query_scalar("SELECT root_path FROM projects WHERE id = ?")
-            .bind(project_id)
-            .fetch_optional(&self.db)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let root = self.active_root(project_id).await?;
         check_folder(Path::new(&root))?;
         Ok(root.into())
     }
 
+    /// The project's folder as stored. An archived project is read-only until it's restored.
+    async fn active_root(&self, project_id: i64) -> Result<String> {
+        let project: Option<(String, bool)> =
+            sqlx::query_as("SELECT root_path, archived FROM projects WHERE id = ?")
+                .bind(project_id)
+                .fetch_optional(&self.db)
+                .await?;
+        match project {
+            Some((root, false)) => Ok(root),
+            Some((_, true)) => Err(AppError::Archived),
+            None => Err(AppError::NotFound),
+        }
+    }
+
+    /// Validates a folder the user picked. `project_id` is the project being edited, if any.
+    async fn new_root(
+        &self,
+        input: &str,
+        allow_duplicate: bool,
+        project_id: Option<i64>,
+    ) -> Result<String> {
+        let root = normalize_root(input)?;
+        if !allow_duplicate {
+            self.reject_duplicate(&root, project_id).await?;
+        }
+        root.into_os_string().into_string().map_err(|_| {
+            AppError::Invalid("This folder path contains characters UnFold can't store.")
+        })
+    }
+
     /// Compares canonical paths, so case, links and `..` don't hide a duplicate.
-    async fn reject_duplicate(&self, root: &Path) -> Result<()> {
+    async fn reject_duplicate(&self, root: &Path, project_id: Option<i64>) -> Result<()> {
         let wanted = fs::canonicalize(root)
             .map_err(|_| AppError::FolderMissing(root.display().to_string()))?;
-        let existing: Vec<(i64, String, String)> =
-            sqlx::query_as("SELECT id, name, root_path FROM projects")
+        let others: Vec<(i64, String, String)> =
+            sqlx::query_as("SELECT id, name, root_path FROM projects WHERE id IS NOT ?")
+                .bind(project_id)
                 .fetch_all(&self.db)
                 .await?;
-        for (id, name, path) in existing {
+        for (id, name, path) in others {
             if fs::canonicalize(path).is_ok_and(|path| path == wanted) {
                 return Err(AppError::Duplicate { id, name });
             }
@@ -477,14 +501,13 @@ mod tests {
         folder
     }
 
-    fn new_project(root: &Path) -> NewProject {
-        NewProject {
+    fn new_project(root: &Path) -> ProjectForm {
+        ProjectForm {
             name: "Storefront".into(),
             root_path: root.to_str().unwrap().into(),
             category_id: None,
             status: Status::Active,
             cover: 4,
-            next_step: String::new(),
             allow_duplicate: false,
         }
     }
@@ -496,7 +519,10 @@ mod tests {
         let root = folder(&dir, "Été à Paris");
 
         let library = open(&dir, &platform).await;
-        let id = library.create_project(new_project(&root)).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
         library
             .save_checkpoint(
                 id,
@@ -531,7 +557,10 @@ mod tests {
         let platform = FakePlatform::default();
         let library = open(&dir, &platform).await;
         let root = folder(&dir, "project");
-        let id = library.create_project(new_project(&root)).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
         sqlx::query("UPDATE projects SET last_activity_at = 1")
             .execute(&library.db)
             .await
@@ -551,7 +580,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let library = open(&dir, &FakePlatform::default()).await;
         let root = folder(&dir, "project");
-        let id = library.create_project(new_project(&root)).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
 
         library
             .save_checkpoint(id, "First", "Do it", Status::Active)
@@ -581,7 +613,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let library = open(&dir, &FakePlatform::default()).await;
         let root = folder(&dir, "project");
-        let id = library.create_project(new_project(&root)).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
 
         let blank = library
             .save_checkpoint(id, " \n ", " ", Status::Completed)
@@ -614,9 +649,10 @@ mod tests {
         let platform = FakePlatform::default();
         let library = open(&dir, &platform).await;
         let root = folder(&dir, "project");
-        let mut project = new_project(&root);
-        project.next_step = "Fix login".into();
-        let id = library.create_project(project).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "Fix login")
+            .await
+            .unwrap();
         fs::remove_dir(&root).unwrap();
 
         assert!(matches!(
@@ -632,6 +668,63 @@ mod tests {
             library.checkpoints(id).await.unwrap()[0].next_step,
             "Fix login"
         );
+
+        // With the folder gone, the other details can change; a new folder repairs the project.
+        let mut edit = new_project(&root);
+        edit.name = "Shop".into();
+        library.update_project(id, edit).await.unwrap();
+        let moved = folder(&dir, "moved");
+        library
+            .update_project(id, new_project(&moved))
+            .await
+            .unwrap();
+        library.resume(id).await.unwrap();
+        assert_eq!(platform.calls(), [("folder", moved.clone())]);
+
+        let other = folder(&dir, "other");
+        let second = library
+            .create_project(new_project(&other), "")
+            .await
+            .unwrap();
+        match library.update_project(second, new_project(&moved)).await {
+            Err(AppError::Duplicate { id: owner, .. }) => assert_eq!(owner, id),
+            result => panic!("expected a duplicate warning, got {result:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_milestone_1_database_upgrades_with_its_data() {
+        let dir = TempDir::new().unwrap();
+        let root = folder(&dir, "project");
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("test.db"))
+            .create_if_missing(true);
+        let old = SqlitePool::connect_with(options).await.unwrap();
+        sqlx::migrate!().run_to(1, &old).await.unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, name, root_path, status, created_at, last_activity_at)
+             VALUES (8, 'Essay', ?, 'paused', 1, 2)",
+        )
+        .bind(root.to_str())
+        .execute(&old)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO checkpoints (project_id, progress, next_step, created_at)
+             VALUES (8, 'Outline', 'Draft', 2)",
+        )
+        .execute(&old)
+        .await
+        .unwrap();
+        old.close().await;
+
+        let library = open(&dir, &FakePlatform::default()).await;
+        let project = library.projects().await.unwrap().remove(0);
+        assert_eq!(project.name, "Essay");
+        assert_eq!(project.status, Status::Paused);
+        assert_eq!(project.next_step.as_deref(), Some("Draft"));
+        assert_eq!((project.cover, project.last_activity_at), (1, 2));
+        assert!(!project.favorite && !project.archived);
     }
 
     #[tokio::test]
@@ -649,26 +742,29 @@ mod tests {
             project.name = name.into();
             project.root_path = path.into();
             assert!(matches!(
-                library.create_project(project).await,
+                library.create_project(project, "").await,
                 Err(AppError::Invalid(_))
             ));
         }
         let missing = library
-            .create_project(new_project(&dir.path().join("nope")))
+            .create_project(new_project(&dir.path().join("nope")), "")
             .await;
         assert!(matches!(missing, Err(AppError::FolderMissing(_))));
 
-        let first = library.create_project(new_project(&root)).await.unwrap();
+        let first = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
         // Same folder, spelled differently.
         let mut again = new_project(&root);
         again.root_path = format!("{}/", again.root_path.to_uppercase());
-        match library.create_project(again).await {
+        match library.create_project(again, "").await {
             Err(AppError::Duplicate { id, .. }) => assert_eq!(id, first),
             other => panic!("expected a duplicate warning, got {other:?}"),
         }
         let mut allowed = new_project(&root);
         allowed.allow_duplicate = true;
-        library.create_project(allowed).await.unwrap();
+        library.create_project(allowed, "").await.unwrap();
         assert_eq!(library.projects().await.unwrap().len(), 2);
     }
 
@@ -680,7 +776,10 @@ mod tests {
         let root = folder(&dir, "project");
         let sentinel = root.join("sentinel.bin");
         fs::write(&sentinel, b"\x00do not touch\r\n\xff").unwrap();
-        let id = library.create_project(new_project(&root)).await.unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
         library
             .save_checkpoint(id, "Note", "Next", Status::Blocked)
             .await
@@ -689,7 +788,18 @@ mod tests {
 
         library.set_favorite(id, true).await.unwrap();
         library.set_archived(id, true).await.unwrap();
-        assert!(matches!(library.resume(id).await, Err(AppError::Archived)));
+        for blocked in [
+            library.resume(id).await,
+            library.open_folder(id).await,
+            library.open_terminal(id).await,
+            library.set_favorite(id, false).await,
+            library.update_project(id, new_project(&root)).await,
+            library
+                .save_checkpoint(id, "Late", "", Status::Active)
+                .await,
+        ] {
+            assert!(matches!(blocked, Err(AppError::Archived)));
+        }
         assert!(platform.calls().is_empty());
 
         library.set_archived(id, false).await.unwrap();
@@ -714,13 +824,17 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let library = open(&dir, &FakePlatform::default()).await;
         let root = folder(&dir, "project");
-        let id = library.create_project(new_project(&root)).await.unwrap();
-        let seeded = library.categories().await.unwrap();
-        let [personal, university, work] = [seeded[0].id, seeded[1].id, seeded[2].id];
-        library
-            .update_project(id, " Shop ", Some(personal), Status::Paused, 2)
+        let id = library
+            .create_project(new_project(&root), "")
             .await
             .unwrap();
+        let seeded = library.categories().await.unwrap();
+        let [personal, university, work] = [seeded[0].id, seeded[1].id, seeded[2].id];
+        let mut edit = new_project(&root);
+        edit.name = " Shop ".into();
+        edit.category_id = Some(personal);
+        edit.cover = 2;
+        library.update_project(id, edit).await.unwrap();
         let project = library.projects().await.unwrap().remove(0);
         assert_eq!(project.name, "Shop");
         assert_eq!(project.cover, 2);
@@ -730,7 +844,7 @@ mod tests {
             id,
             name: name.into(),
         };
-        for invalid in [" ", "WORK"] {
+        for invalid in [" ", "WORK", "uncategorized"] {
             let edits = vec![edit(Some(work), "Work"), edit(None, invalid)];
             let result = library.save_categories(edits).await;
             assert!(matches!(result, Err(AppError::Invalid(_))));

@@ -1,69 +1,123 @@
-import { useEffect, useState } from "react";
-import { type Category, type Project, api } from "./api";
+import { FolderOpen } from "lucide-react";
+import { useRef, useState } from "react";
+import { type Category, type Project, api, toAppError } from "./api";
 import { CoverField } from "./Cover";
 import { FormDialog } from "./Dialog";
 import { CategoryField, Field, StatusField } from "./ui";
 
-type Props = { project: Project; onClose: () => void; onSaved: () => void };
+type Props = {
+  /** The project to edit, or nothing to create one. */
+  project?: Project;
+  defaultCover: number;
+  categories: Category[];
+  onClose: () => void;
+  onSaved: (projectId: number) => void;
+  onOpenExisting: (projectId: number) => void;
+};
 
-export function EditProjectDialog({ project, categories, onClose, onSaved }: Props & { categories: Category[] }) {
-  const [name, setName] = useState(project.name);
-  const [categoryId, setCategoryId] = useState(project.categoryId);
-  const [status, setStatus] = useState(project.status);
-  const [cover, setCover] = useState(project.cover);
-  const dirty =
-    name !== project.name ||
-    categoryId !== project.categoryId ||
-    status !== project.status ||
-    cover !== project.cover;
+const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 
+export function ProjectDialog({ project, defaultCover, categories, onClose, onSaved, onOpenExisting }: Props) {
+  const initial = {
+    typedName: project?.name ?? null,
+    rootPath: project?.rootPath ?? "",
+    categoryId: project?.categoryId ?? null,
+    status: project?.status ?? ("active" as const),
+    cover: project?.cover ?? defaultCover,
+    nextStep: "",
+  };
+  const [form, setForm] = useState<Omit<typeof initial, "status"> & Pick<Project, "status">>(initial);
+  const [duplicate, setDuplicate] = useState<{ id: number; name: string } | null>(null);
+  const [pickError, setPickError] = useState("");
+  const savedId = useRef(project?.id ?? 0);
+
+  const change = (part: Partial<typeof form>) => setForm({ ...form, ...part });
+  // The folder name is only a suggestion: once the project has its own name, that one wins.
+  const name = form.typedName ?? folderName(form.rootPath);
+
+  async function browse() {
+    setPickError("");
+    try {
+      const folder = await api.pickFolder();
+      if (!folder) return;
+      change({ rootPath: folder });
+      setDuplicate(null);
+    } catch (error) {
+      setPickError(toAppError(error).message);
+    }
+  }
+
+  async function save() {
+    const { rootPath, categoryId, status, cover, nextStep } = form;
+    const values = { name, rootPath, categoryId, status, cover, allowDuplicate: duplicate !== null };
+    try {
+      if (project) await api.updateProject(project.id, values);
+      else savedId.current = await api.createProject(values, nextStep);
+    } catch (error) {
+      const appError = toAppError(error);
+      if (appError.kind === "duplicate") {
+        setDuplicate({ id: appError.projectId, name: appError.projectName });
+      }
+      throw error;
+    }
+  }
+
+  const submitLabel = project ? "Save changes" : "Create project";
   return (
     <FormDialog
-      title="Edit project"
-      dirty={dirty}
-      submitLabel="Save changes"
-      onSave={() => api.updateProject(project.id, { name, categoryId, status, cover })}
-      onSaved={onSaved}
+      title={project ? "Edit project" : "New project"}
+      dirty={(Object.keys(initial) as (keyof typeof initial)[]).some((key) => form[key] !== initial[key])}
+      complete={Boolean(name.trim() && form.rootPath)}
+      submitLabel={duplicate ? (project ? "Save anyway" : "Create anyway") : submitLabel}
+      errorAction={
+        duplicate && (
+          <button type="button" onClick={() => onOpenExisting(duplicate.id)}>
+            Open {duplicate.name}
+          </button>
+        )
+      }
+      onSave={save}
+      onSaved={() => onSaved(savedId.current)}
       onClose={onClose}
     >
-      <CoverField value={cover} onChange={setCover} />
+      <CoverField value={form.cover} onChange={(cover) => change({ cover })} />
+      <button type="button" onClick={browse}>
+        <FolderOpen />
+        {form.rootPath ? "Change folder" : "Choose folder"}
+      </button>
+      <code>{form.rootPath}</code>
+      {pickError && <div role="alert">{pickError}</div>}
       <Field label="Project name">
-        <input required value={name} onChange={(e) => setName(e.target.value)} />
+        <input required value={name} onChange={(e) => change({ typedName: e.target.value })} />
       </Field>
-      <div className="two-fields">
-        <CategoryField categories={categories} value={categoryId} onChange={setCategoryId} />
-        <StatusField label="Status" value={status} onChange={setStatus} />
-      </div>
-      <p className="hint">This changes the project in UnFold. The folder keeps its name.</p>
+      <CategoryField categories={categories} value={form.categoryId} onChange={(categoryId) => change({ categoryId })} />
+      <StatusField value={form.status} onChange={(status) => change({ status })} />
+      {!project && (
+        <Field label="Next step (optional)">
+          <input value={form.nextStep} onChange={(e) => change({ nextStep: e.target.value })} />
+        </Field>
+      )}
     </FormDialog>
   );
 }
 
-export function RemoveProjectDialog({ project, onClose, onSaved }: Props) {
-  const [count, setCount] = useState<number | null>(null);
+type RemoveProps = { project: Project; onClose: () => void; onSaved: () => void };
 
-  useEffect(() => {
-    // Without the count, the text below still says that every checkpoint goes.
-    api.listCheckpoints(project.id).then((checkpoints) => setCount(checkpoints.length), () => {});
-  }, [project.id]);
-
+export function RemoveProjectDialog({ project, onClose, onSaved }: RemoveProps) {
   return (
     <FormDialog
-      title={`Remove ${project.name}?`}
+      title="Remove project?"
       dirty={false}
+      danger
       submitLabel="Remove permanently"
       onSave={() => api.removeProject(project.id)}
       onSaved={onSaved}
       onClose={onClose}
     >
       <p>
-        UnFold will erase this project's name, category, status and{" "}
-        {count === null ? "all of its checkpoints" : count === 1 ? "1 checkpoint" : `${count} checkpoints`}. You can't
-        undo this.
+        Delete “{project.name}” and all its local checkpoints from UnFold? You cannot undo this. Files in{" "}
+        {project.rootPath} will stay untouched.
       </p>
-      <p>The folder and every file in it stay where they are:</p>
-      <p className="path">{project.rootPath}</p>
-      {!project.archived && <p className="hint">To hide the project and keep its history, archive it instead.</p>}
     </FormDialog>
   );
 }
