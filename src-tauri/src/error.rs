@@ -7,6 +7,13 @@ pub enum AppError {
     Invalid(&'static str),
     #[error("UnFold can't open {0}. Reconnect the drive or check that the folder still exists.")]
     FolderMissing(String),
+    #[error("Action {position}: {error}")]
+    Action {
+        position: usize,
+        error: Box<AppError>,
+    },
+    #[error("UnFold can't find {0}. Choose it again, or check that its drive is connected.")]
+    TargetMissing(String),
     #[error("This folder already belongs to {name}.")]
     Duplicate { id: i64, name: String },
     #[error("This project no longer exists.")]
@@ -30,8 +37,9 @@ impl Serialize for AppError {
             AppError::Duplicate { id, name } => {
                 json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
             }
-            AppError::Invalid(_) => json!({ "kind": "invalid", "message": message }),
+            AppError::Invalid(_) | AppError::Action { .. } => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
+            AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
             AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),

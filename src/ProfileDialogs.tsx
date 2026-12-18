@@ -1,0 +1,282 @@
+import { ChevronDown, ChevronUp, Copy, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { type ActionForm, type Kind, type Profile, type Project, type Setup, api } from "./api";
+import { FormDialog } from "./Dialog";
+import { ItemFields, KindIcon, blankItem, isComplete, kinds, summary } from "./items";
+import { Field } from "./ui";
+
+export const countActions = (count: number) => (count === 1 ? "1 action" : `${count || "No"} actions`);
+
+type ListProps = {
+  setup: Setup;
+  onEdit: (profile?: Profile, copy?: boolean) => void;
+  onRemove: (profile: Profile) => void;
+  onClose: () => void;
+};
+
+export function ProfilesDialog({ setup, onEdit, onRemove, onClose }: ListProps) {
+  return (
+    <FormDialog
+      title="Manage launch profiles"
+      dirty={false}
+      submitLabel="Done"
+      submitOnly
+      onSave={async () => {}}
+      onSaved={onClose}
+      onClose={onClose}
+    >
+      <ul className="rows">
+        {setup.profiles.map((profile) => (
+          <li key={profile.id}>
+            <span>
+              <b>{profile.name}</b>
+              <small>
+                {countActions(profile.actions.length)}
+                {profile.isDefault && " · Default"}
+              </small>
+            </span>
+            <div className="tools">
+              <button type="button" title="Edit" aria-label={`Edit ${profile.name}`} onClick={() => onEdit(profile)}>
+                <Pencil />
+              </button>
+              <button
+                type="button"
+                title="Duplicate"
+                aria-label={`Duplicate ${profile.name}`}
+                onClick={() => onEdit(profile, true)}
+              >
+                <Copy />
+              </button>
+              <button
+                type="button"
+                title="Delete"
+                aria-label={`Delete ${profile.name}`}
+                onClick={() => onRemove(profile)}
+              >
+                <Trash2 />
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={() => onEdit()}>
+        <Plus />
+        New profile
+      </button>
+    </FormDialog>
+  );
+}
+
+type ProfileProps = {
+  project: Project;
+  setup: Setup;
+  profile?: Profile;
+  /** Starts a new profile from the given one. */
+  copy?: boolean;
+  /** The action to show opened. */
+  actionId?: number;
+  onClose: () => void;
+  onSaved: () => void;
+};
+
+/** The key follows a row while it moves. New actions have no ID yet. */
+type Row = ActionForm & { key: number };
+
+export function ProfileDialog({ project, setup, profile, copy, actionId, onClose, onSaved }: ProfileProps) {
+  const isFirst = setup.profiles.every(({ id, actions }) => id === profile?.id || !actions.length);
+  const [initial] = useState(() => ({
+    name: profile ? profile.name + (copy ? " copy" : "") : "",
+    isDefault: profile && !copy ? profile.isDefault : isFirst,
+    actions: (profile?.actions ?? []).map((action): Row => ({ ...action, id: copy ? null : action.id, key: action.id })),
+  }));
+  const [form, setForm] = useState(initial);
+  const [opened, setOpened] = useState(actionId);
+  const [dragged, setDragged] = useState<number | null>(null);
+
+  const change = (part: Partial<typeof form>) => setForm({ ...form, ...part });
+  const changeRow = (key: number, part: Partial<Row>) =>
+    change({ actions: form.actions.map((row) => (row.key === key ? { ...row, ...part } : row)) });
+
+  function add() {
+    const key = -Date.now();
+    change({ actions: [...form.actions, { ...blankItem("app"), id: null, resourceId: null, key }] });
+    setOpened(key);
+  }
+
+  function move(key: number, to: number) {
+    const from = form.actions.findIndex((row) => row.key === key);
+    if (from === to || to < 0 || to >= form.actions.length) return;
+    const actions = [...form.actions];
+    actions.splice(to, 0, ...actions.splice(from, 1));
+    change({ actions });
+  }
+
+  /** The value is a kind, or a resource's ID. */
+  function choose(row: Row, value: string) {
+    const resource = setup.resources.find(({ id }) => String(id) === value);
+    if (!resource) changeRow(row.key, { ...blankItem(value as Kind), resourceId: null });
+    else {
+      const { name, kind, target, app, args, folder } = resource;
+      changeRow(row.key, { name, kind, target, app, args, folder, resourceId: resource.id });
+    }
+  }
+
+  function opens(row: Row) {
+    return (
+      <Field label="What to open">
+        <select value={row.resourceId ?? row.kind} onChange={(e) => choose(row, e.target.value)}>
+          {Object.entries(kinds).map(([kind, { label }]) => (
+            <option key={kind} value={kind}>
+              {label}
+            </option>
+          ))}
+          {setup.resources.length > 0 && (
+            <optgroup label="Resources">
+              {setup.resources.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </Field>
+    );
+  }
+
+  return (
+    <FormDialog
+      title={profile && !copy ? "Edit launch profile" : "New launch profile"}
+      dirty={JSON.stringify(form) !== JSON.stringify(initial)}
+      complete={Boolean(form.name.trim()) && form.actions.every(isComplete)}
+      submitLabel="Save profile"
+      onSave={() => api.saveProfile(project.id, profile && !copy ? profile.id : null, form)}
+      onSaved={onSaved}
+      onClose={onClose}
+    >
+      <Field label="Profile name">
+        <input required value={form.name} onChange={(e) => change({ name: e.target.value })} />
+      </Field>
+      <label className="choice">
+        <input
+          type="checkbox"
+          // The first profile that can launch is always the default.
+          disabled={isFirst && !profile?.actions.length}
+          checked={form.isDefault}
+          onChange={(e) => change({ isDefault: e.target.checked })}
+        />
+        Set as default
+      </label>
+      <h3>Actions</h3>
+      {form.actions.length === 0 && <p>Add what Resume should open. Actions run from top to bottom.</p>}
+      {/* The list captures the pointer: a row that moves in the page would lose it. */}
+      <ul
+        className="rows"
+        onPointerMove={(e) => {
+          if (dragged === null) return;
+          const rows = [...e.currentTarget.children];
+          move(
+            dragged,
+            rows.findIndex((row) => e.clientY < row.getBoundingClientRect().bottom),
+          );
+        }}
+        onLostPointerCapture={() => setDragged(null)}
+      >
+        {form.actions.map((row, index) => (
+          <li key={row.key} className={row.key === dragged ? "active" : ""}>
+            <span
+              className="handle"
+              title="Drag to reorder"
+              aria-hidden
+              onPointerDown={(e) => {
+                e.currentTarget.closest("ul")!.setPointerCapture(e.pointerId);
+                setOpened(undefined);
+                setDragged(row.key);
+              }}
+            >
+              <GripVertical />
+            </span>
+            <KindIcon kind={row.kind} />
+            <span>
+              <b>{row.name || "New action"}</b>
+              <small>{summary(row)}</small>
+            </span>
+            <div className="tools">
+              <button
+                type="button"
+                title="Move up"
+                aria-label={`Move ${row.name} up`}
+                aria-disabled={index === 0}
+                onClick={() => move(row.key, index - 1)}
+              >
+                <ChevronUp />
+              </button>
+              <button
+                type="button"
+                title="Move down"
+                aria-label={`Move ${row.name} down`}
+                aria-disabled={index === form.actions.length - 1}
+                onClick={() => move(row.key, index + 1)}
+              >
+                <ChevronDown />
+              </button>
+              <button
+                type="button"
+                title="Edit"
+                aria-label={`Edit ${row.name}`}
+                aria-expanded={opened === row.key}
+                onClick={() => setOpened(opened === row.key ? undefined : row.key)}
+              >
+                <Pencil />
+              </button>
+              <button
+                type="button"
+                title="Remove"
+                aria-label={`Remove ${row.name}`}
+                onClick={() => change({ actions: form.actions.filter((other) => other !== row) })}
+              >
+                <Trash2 />
+              </button>
+            </div>
+            {opened === row.key && (
+              <div className="fields">
+                {row.resourceId ? (
+                  opens(row)
+                ) : (
+                  <ItemFields item={row} root={project.rootPath} onChange={(item) => changeRow(row.key, item)}>
+                    {opens(row)}
+                  </ItemFields>
+                )}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={add}>
+        <Plus />
+        Add action
+      </button>
+    </FormDialog>
+  );
+}
+
+type RemoveProps = { project: Project; profile: Profile; onClose: () => void; onSaved: () => void };
+
+export function RemoveProfileDialog({ project, profile, onClose, onSaved }: RemoveProps) {
+  return (
+    <FormDialog
+      title="Delete launch profile?"
+      dirty={false}
+      danger
+      submitLabel="Delete profile"
+      onSave={() => api.deleteProfile(project.id, profile.id)}
+      onSaved={onSaved}
+      onClose={onClose}
+    >
+      <p>
+        Delete “{profile.name}”? The files and apps it opens stay untouched.
+        {profile.isDefault && " It’s the default: Resume will open the project folder until you choose another."}
+      </p>
+    </FormDialog>
+  );
+}

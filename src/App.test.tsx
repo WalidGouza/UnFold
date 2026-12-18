@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import type { Checkpoint, Project } from "./api";
+import type { Action, Checkpoint, LaunchItem, Project, Setup } from "./api";
 
 const { invoke, appWindow } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -36,6 +36,7 @@ const storefront: Project = {
 };
 const checkpoint: Checkpoint = { id: 1, progress: "Connected database", nextStep: "Add login", createdAt: 0 };
 
+let setup: Setup;
 let commands: Record<string, (args: any) => unknown>;
 const calls = (command: string) => invoke.mock.calls.filter(([name]) => name === command);
 
@@ -45,7 +46,14 @@ beforeEach(() => {
     list_projects: () => [storefront],
     list_categories: () => [{ id: 3, name: "Work", color: "#649AFB" }],
     list_checkpoints: () => [checkpoint],
+    get_setup: () => setup,
+    preview_relink: () => [
+      { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null },
+      { ...link(2, "Budget"), kind: "file", target: "budget.xlsx", problem: "UnFold can't find it." },
+    ],
+    resume_project: () => [],
   };
+  setup = { resources: [], profiles: [] };
   invoke.mockReset().mockImplementation(async (name: string, args: unknown) => commands[name]?.(args));
   appWindow.onCloseRequested.mockReset().mockResolvedValue(() => {});
   appWindow.destroy.mockReset();
@@ -73,7 +81,9 @@ test("A03: opening a card runs nothing, and a double-click on Resume dispatches 
   expect([...calls("resume_project"), ...calls("open_folder"), ...calls("open_terminal")]).toEqual([]);
 
   await userEvent.dblClick(screen.getByRole("button", { name: "Resume" }));
-  expect(calls("resume_project")).toEqual([["resume_project", { projectId: 1 }]]);
+  expect(calls("resume_project")).toEqual([
+    ["resume_project", { projectId: 1, profileId: null, runAvailable: false }],
+  ]);
   screen.getByText("Next step · Fix login validation");
 });
 
@@ -315,6 +325,8 @@ test("a moved folder is located, keeps the project's name and warns about duplic
   await userEvent.click(await screen.findByRole("button", { name: "Locate folder" }));
   await userEvent.click(screen.getByRole("button", { name: "Change folder" }));
   await screen.findByText("E:\\Moved");
+  await screen.findByText(/^1 of 2 saved items inside the project are in this folder/);
+  screen.getByText("Budget · budget.xlsx");
   expect(screen.getByLabelText<HTMLInputElement>("Project name").value).toBe("Storefront");
 
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -363,4 +375,142 @@ test("categories are added, renamed, and removed after a confirmation", async ()
   expect(calls("save_categories")).toHaveLength(2);
   await userEvent.click(screen.getByRole("button", { name: "Remove category" }));
   expect(await saved()).toEqual([work]);
+});
+
+const link = (id: number, name: string): Action => ({
+  id,
+  resourceId: null,
+  name,
+  kind: "link",
+  target: "https://example.com/",
+  app: null,
+  args: [],
+  folder: "",
+});
+const result = (actionId: number, name: string, state: LaunchItem["state"], message?: string): LaunchItem => ({
+  actionId,
+  name,
+  kind: "link",
+  target: "https://example.com/",
+  state,
+  message: message ?? null,
+  command: null,
+});
+
+test("A05: a profile chosen once is used once, in both selectors", async () => {
+  setup.profiles = [
+    { id: 1, name: "Development", isDefault: true, actions: [link(1, "Site")] },
+    { id: 2, name: "Testing", isDefault: false, actions: [link(2, "Report")] },
+  ];
+  commands.resume_project = () => [result(2, "Report", "requested")];
+  render(<App />);
+  await openWorkspace();
+  const selector = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Launch profile" });
+  await userEvent.click(screen.getByRole("radio", { name: /^Testing/ }));
+  expect(selector.value).toBe("2");
+  screen.getByText("Only this time. Development stays the default.");
+
+  await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(selector.value).toBe("1"));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Development/ }).checked).toBe(true);
+  expect(calls("resume_project").map(([, args]) => args.profileId)).toEqual([2]);
+});
+
+test("A07 and A08: available actions run only on request, and a retry leaves the others alone", async () => {
+  setup.profiles = [{ id: 1, name: "Development", isDefault: true, actions: [link(1, "Editor"), link(2, "Site")] }];
+  commands.resume_project = ({ runAvailable }) =>
+    runAvailable
+      ? [result(1, "Editor", "skipped", "UnFold can't find it."), result(2, "Site", "requested")]
+      : [result(1, "Editor", "blocked", "UnFold can't find it."), result(2, "Site", "ready")];
+  commands.run_actions = () => [result(1, "Editor", "requested")];
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Resume Storefront" }));
+  const heading = await screen.findByRole("heading", { name: "Nothing has opened yet" });
+  expect(document.activeElement).toBe(heading);
+
+  const available = screen.getByRole("button", { name: "Run available actions" });
+  await waitFor(() => expect(available.getAttribute("aria-disabled")).toBe("false"));
+  await userEvent.click(available);
+  const retry = await screen.findByRole("button", { name: "Retry Editor" });
+  await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("false"));
+  await userEvent.dblClick(retry);
+  await screen.findByRole("heading", { name: "2 of 2 actions requested" });
+  expect(calls("run_actions")).toEqual([["run_actions", { projectId: 1, actionIds: [1] }]]);
+  expect(calls("resume_project")).toHaveLength(2);
+});
+
+test("A09: a command shows everything it runs, and cancelling never approves it", async () => {
+  const command = { program: "C:\\Tools\\serve.exe", args: ["--port", "4000"], folder: "D:\\Projects\\Storefront" };
+  commands.resume_project = () =>
+    calls("approve_command").length
+      ? [result(1, "Server", "requested")]
+      : [{ ...result(1, "Server", "blocked", "Review this command before it runs."), command }];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await screen.findByText(command.program);
+  screen.getByText("4000");
+  screen.getByText(command.folder, { selector: "dd" });
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByText(command.program)).toBeNull();
+  expect(calls("approve_command")).toEqual([]);
+
+  const resume = screen.getByRole("button", { name: "Resume" });
+  await waitFor(() => expect(resume.getAttribute("aria-disabled")).toBe("false"));
+  await userEvent.click(resume);
+  const approve = await screen.findByRole("button", { name: "Approve and resume" });
+  await waitFor(() => expect(approve.getAttribute("aria-disabled")).toBe("false"));
+  await userEvent.click(approve);
+  await screen.findByRole("heading", { name: "1 of 1 actions requested" });
+  expect(calls("approve_command")).toEqual([["approve_command", { projectId: 1, actionId: 1, seen: command }]]);
+});
+
+test("a profile is built from a resource and a new link, reordered, and saved once", async () => {
+  setup.resources = [{ ...link(7, "Course page"), problem: null }];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(await screen.findByRole("button", { name: "Create launch profile" }));
+  await userEvent.type(screen.getByLabelText("Profile name"), "Reading");
+  await userEvent.click(screen.getByRole("button", { name: "Add action" }));
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save profile" });
+  expect(save.disabled).toBe(true);
+  await userEvent.selectOptions(screen.getByLabelText("What to open"), "Course page");
+  await userEvent.click(screen.getByRole("button", { name: "Add action" }));
+  await userEvent.selectOptions(screen.getByLabelText("What to open"), "Link");
+  await userEvent.type(screen.getByLabelText("Web address"), "http://localhost:3000");
+  // The name follows the address until it's typed by hand.
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("localhost:3000");
+  await userEvent.click(screen.getByRole("button", { name: "Move localhost:3000 up" }));
+  await userEvent.click(save);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const [[, saved]] = calls("save_profile");
+  expect(saved.profile.isDefault).toBe(true);
+  expect(saved.profile.actions.map((a: any) => [a.resourceId, a.target])).toEqual([
+    [null, "http://localhost:3000"],
+    [7, "https://example.com/"],
+  ]);
+  expect(calls("resume_project")).toEqual([]);
+});
+
+test("removing a used resource names the profiles and needs a choice", async () => {
+  setup = {
+    resources: [{ ...link(7, "Course page"), problem: null }],
+    profiles: [{ id: 1, name: "Reading", isDefault: true, actions: [{ ...link(1, "Course page"), resourceId: 7 }] }],
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Manage resources" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove Course page" }));
+  screen.getByText("These launch profiles use it: Reading.");
+  const remove = screen.getByRole<HTMLButtonElement>("button", { name: "Remove resource" });
+  expect(remove.disabled).toBe(true);
+  await userEvent.selectOptions(screen.getByLabelText("In these profiles"), "Remove its actions");
+  await userEvent.click(remove);
+  await screen.findByRole("heading", { name: "Manage resources" });
+  expect(calls("remove_resource")[0][1]).toEqual({
+    projectId: 1,
+    resourceId: 7,
+    replacement: null,
+    removeActions: true,
+  });
 });
