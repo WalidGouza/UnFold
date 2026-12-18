@@ -69,6 +69,9 @@ pub struct Profile {
     pub id: i64,
     pub name: String,
     pub is_default: bool,
+    /// Came from a backup and hasn't run since: its actions need a look first.
+    #[serde(skip)]
+    restored: bool,
     /// Without actions, the profile can't be launched or be the default.
     #[sqlx(skip)]
     pub actions: Vec<Action>,
@@ -155,7 +158,7 @@ impl Library {
                 .map(|error| error.to_string());
         }
         let mut profiles: Vec<Profile> = sqlx::query_as(
-            "SELECT id, name, is_default FROM profiles WHERE project_id = ? ORDER BY id",
+            "SELECT id, name, is_default, restored FROM profiles WHERE project_id = ? ORDER BY id",
         )
         .bind(project_id)
         .fetch_all(&self.db)
@@ -253,7 +256,7 @@ impl Library {
         let resources = self.resources(project_id).await?;
         let resource = find_resource(&resources, resource_id)?;
         let launch = resolve(Path::new(&root), &resource.item)?;
-        self.dispatch(Path::new(&root), &launch)
+        self.dispatch(Path::new(&root), &launch).await
     }
 
     pub async fn save_profile(
@@ -382,6 +385,7 @@ impl Library {
     ///
     /// Every action is checked before the first one runs. If any is blocked, nothing opens and
     /// the list comes back for review, unless the user already chose to `run_available`.
+    /// A restored profile always comes back for review the first time.
     pub async fn resume(
         &self,
         project_id: i64,
@@ -409,10 +413,23 @@ impl Library {
         }
 
         let checks: Vec<_> = profile.actions.iter().map(|a| check(&root, a)).collect();
-        if !run_available && checks.iter().any(|(item, _)| item.state == State::Blocked) {
-            return Ok(checks.into_iter().map(|(item, _)| item).collect());
+        let blocked = checks.iter().any(|(item, _)| item.state == State::Blocked);
+        if !run_available && (blocked || profile.restored) {
+            let mut items: Vec<_> = checks.into_iter().map(|(item, _)| item).collect();
+            if profile.restored {
+                for item in items.iter_mut().filter(|item| item.state == State::Ready) {
+                    item.message = Some("Restored from a backup. Check it before it runs.".into());
+                }
+            }
+            return Ok(items);
         }
-        let items = self.run(&root, checks);
+        let items = self.run(&root, checks).await;
+        if profile.restored {
+            sqlx::query("UPDATE profiles SET restored = 0 WHERE id = ?")
+                .bind(profile.id)
+                .execute(&self.db)
+                .await?;
+        }
         if items.iter().any(|item| item.state == State::Requested) {
             self.touch(project_id).await?;
         }
@@ -437,7 +454,7 @@ impl Library {
                 "This action is no longer in the profile. Resume again to use the current one.",
             ));
         }
-        Ok(self.run(&root, checks))
+        Ok(self.run(&root, checks).await)
     }
 
     /// `seen` is what the approval showed. Anything else means the command changed meanwhile.
@@ -519,28 +536,29 @@ impl Library {
     }
 
     /// One failure doesn't stop the actions after it.
-    fn run(&self, root: &Path, checks: Vec<(LaunchItem, Option<Launch>)>) -> Vec<LaunchItem> {
-        checks
-            .into_iter()
-            .map(|(mut item, launch)| {
-                item.state = match launch.map(|launch| self.dispatch(root, &launch)) {
-                    None => State::Skipped,
-                    Some(Ok(())) => State::Requested,
-                    Some(Err(error)) => {
+    async fn run(&self, root: &Path, checks: Vec<(LaunchItem, Option<Launch>)>) -> Vec<LaunchItem> {
+        let mut items = Vec::new();
+        for (mut item, launch) in checks {
+            item.state = match launch {
+                None => State::Skipped,
+                Some(launch) => match self.dispatch(root, &launch).await {
+                    Ok(()) => State::Requested,
+                    Err(error) => {
                         item.message = Some(error.to_string());
                         State::Failed
                     }
-                };
-                item
-            })
-            .collect()
+                },
+            };
+            items.push(item);
+        }
+        items
     }
 
-    fn dispatch(&self, root: &Path, launch: &Launch) -> Result<()> {
+    async fn dispatch(&self, root: &Path, launch: &Launch) -> Result<()> {
         Ok(match launch {
             Launch::Open(target) => self.platform.open(target),
             Launch::Folder(folder) => self.platform.open_folder(folder),
-            Launch::Terminal => self.platform.open_terminal(root),
+            Launch::Terminal => return self.terminal(root).await,
             Launch::Start(command) => self.platform.start(command),
         }?)
     }

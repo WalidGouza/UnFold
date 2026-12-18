@@ -47,6 +47,7 @@ beforeEach(() => {
     list_categories: () => [{ id: 3, name: "Work", color: "#649AFB" }],
     list_checkpoints: () => [checkpoint],
     get_setup: () => setup,
+    get_settings: () => ({ theme: "dark", reduceMotion: false, terminal: "windowsTerminal", layout: "grid" }),
     preview_relink: () => [
       { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null },
       { ...link(2, "Budget"), kind: "file", target: "budget.xlsx", problem: "UnFold can't find it." },
@@ -207,7 +208,7 @@ test("A02: search, category and status combine, and clearing restores every unar
   // Switching the layout keeps the query.
   await userEvent.click(screen.getByRole("button", { name: "List" }));
   expect(listed()).toEqual(["Data analysis"]);
-  expect(localStorage.layout).toBe("list");
+  expect(calls("save_settings")[0][1].settings.layout).toBe("list");
 
   await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "blocked");
   screen.getByText(/No matching projects/);
@@ -513,4 +514,54 @@ test("removing a used resource names the profiles and needs a choice", async () 
     replacement: null,
     removeActions: true,
   });
+});
+
+test("A12: an invalid backup changes nothing, and a valid one asks before replacing", async () => {
+  commands.pick_backup = () => "D:\\Backups\\UnFold.json";
+  commands.preview_backup = () => {
+    throw { kind: "invalid", message: "This backup can't be restored. This file isn't an UnFold backup. Nothing was changed." };
+  };
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Settings", level: 1 }));
+  await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
+  await screen.findByText(/This file isn't an UnFold backup/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  commands.preview_backup = () => ({ projects: 3, checkpoints: 1, resources: 0, profiles: 2 });
+  await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
+  await screen.findByText("3 projects");
+  screen.getByText("1 checkpoint");
+  expect(calls("restore_backup")).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Replace my data" }));
+  await screen.findByRole("heading", { name: "Project library" });
+  expect(calls("restore_backup")).toEqual([["restore_backup", { file: "D:\\Backups\\UnFold.json" }]]);
+  expect([...calls("resume_project"), ...calls("open_folder"), ...calls("run_actions")]).toEqual([]);
+});
+
+test("A13: themes and preferences apply at once and are saved", async () => {
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Light" }));
+  await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+  await userEvent.click(screen.getByRole("switch", { name: /Reduce motion/ }));
+  await waitFor(() => expect(document.documentElement.classList.contains("reduce-motion")).toBe(true));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Default terminal/ }), "PowerShell");
+  expect(calls("save_settings").at(-1)![1].settings).toEqual({
+    theme: "light",
+    reduceMotion: true,
+    terminal: "powerShell",
+    layout: "grid",
+  });
+});
+
+test("a missing terminal leads to Settings", async () => {
+  commands.open_terminal = () => {
+    throw { kind: "noTerminal", message: "UnFold can't find Windows Terminal. Choose another terminal in Settings." };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Choose a terminal" }));
+  screen.getByRole("heading", { name: "Settings", level: 1 });
 });

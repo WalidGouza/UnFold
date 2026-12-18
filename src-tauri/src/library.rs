@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashSet,
-    fs,
+    fs, io,
     path::{self, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -16,6 +16,7 @@ use sqlx::{
 use crate::{
     error::{AppError, Result},
     platform::Platform,
+    settings::Terminal,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type)]
@@ -89,6 +90,7 @@ pub struct ProjectForm {
 
 pub struct Library {
     pub(crate) db: SqlitePool,
+    file: PathBuf,
     pub(crate) platform: Box<dyn Platform>,
 }
 
@@ -102,8 +104,75 @@ impl Library {
             .max_connections(1)
             .connect_with(options)
             .await?;
-        sqlx::migrate!().run(&db).await.map_err(sqlx::Error::from)?;
-        Ok(Self { db, platform })
+        let library = Self {
+            db,
+            file: db_file.into(),
+            platform,
+        };
+        library.migrate().await?;
+        Ok(library)
+    }
+
+    /// Copies the data before an update changes it, and points at the copy if the update fails.
+    async fn migrate(&self) -> Result<()> {
+        let migrator = sqlx::migrate!();
+        let latest = migrator.iter().map(|m| m.version).max();
+        // A new file has no table yet, and nothing to keep.
+        let applied: Option<i64> =
+            sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+                .fetch_one(&self.db)
+                .await
+                .unwrap_or(None);
+        let mut copy = None;
+        if let Some(applied) = applied
+            && Some(applied) < latest
+        {
+            copy = Some(
+                self.copy_database(&format!("before-version-{}", applied + 1))
+                    .await?,
+            );
+        }
+        migrator.run(&self.db).await.map_err(|error| match copy {
+            Some(copy) => AppError::Update {
+                copy,
+                error: error.to_string(),
+            },
+            None => sqlx::Error::from(error).into(),
+        })
+    }
+
+    /// Writes a consistent copy beside the database, for example `unfold.before-restore.db`.
+    /// An existing copy is kept, so a second try never overwrites the first good one.
+    pub(crate) async fn copy_database(&self, label: &str) -> Result<String> {
+        let mut copy = self.file.with_extension(format!("{label}.db"));
+        if copy.exists() {
+            copy = self.file.with_extension(format!("{label}-{}.db", now_ms()));
+        }
+        let copy = path_text(copy)?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(&copy)
+            .execute(&self.db)
+            .await?;
+        Ok(copy)
+    }
+
+    /// Opens the terminal chosen in Settings at `folder`.
+    pub(crate) async fn terminal(&self, folder: &Path) -> Result<()> {
+        let terminal = self.settings().await?.terminal;
+        self.platform
+            .open_terminal(folder, terminal)
+            .map_err(|error| match (error.kind(), terminal) {
+                (io::ErrorKind::NotFound, Terminal::WindowsTerminal) => {
+                    AppError::NoTerminal("Windows Terminal")
+                }
+                (io::ErrorKind::NotFound, Terminal::PowerShell) => {
+                    AppError::NoTerminal("PowerShell")
+                }
+                (io::ErrorKind::NotFound, Terminal::CommandPrompt) => {
+                    AppError::NoTerminal("Command Prompt")
+                }
+                _ => error.into(),
+            })
     }
 
     pub async fn categories(&self) -> Result<Vec<Category>> {
@@ -321,7 +390,7 @@ impl Library {
 
     pub async fn open_terminal(&self, project_id: i64) -> Result<()> {
         let root = self.accessible_root(project_id).await?;
-        Ok(self.platform.open_terminal(&root)?)
+        self.terminal(&root).await
     }
 
     /// Resuming a project counts as activity.
@@ -455,7 +524,7 @@ pub(crate) fn check_folder(folder: &Path) -> Result<()> {
         .map_err(|_| AppError::FolderMissing(folder.display().to_string()))
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("the system clock is set before 1970")
@@ -466,10 +535,7 @@ fn now_ms() -> i64 {
 pub(crate) mod tests {
     use super::*;
     use crate::launch::Command;
-    use std::{
-        io,
-        sync::{Arc, Mutex, MutexGuard},
-    };
+    use std::sync::{Arc, Mutex, MutexGuard};
     use tempfile::TempDir;
 
     /// Records each request instead of opening anything.
@@ -479,7 +545,7 @@ pub(crate) mod tests {
     type Calls = Vec<(&'static str, PathBuf)>;
 
     impl FakePlatform {
-        fn calls(&self) -> Calls {
+        pub(crate) fn calls(&self) -> Calls {
             self.calls_mut().clone()
         }
         pub(crate) fn calls_mut(&self) -> MutexGuard<'_, Calls> {
@@ -492,7 +558,7 @@ pub(crate) mod tests {
             self.0.lock().unwrap().push(("folder", folder.into()));
             Ok(())
         }
-        fn open_terminal(&self, folder: &Path) -> io::Result<()> {
+        fn open_terminal(&self, folder: &Path, _: Terminal) -> io::Result<()> {
             self.0.lock().unwrap().push(("terminal", folder.into()));
             Ok(())
         }

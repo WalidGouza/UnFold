@@ -1,11 +1,21 @@
-import { Archive, Folder, Menu, Plus, Search, Star, Tags, X } from "lucide-react";
+import { Archive, Folder, Menu, Plus, Search, Settings as Gear, Star, Tags, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Category, type Draft, type LaunchItem, type Project, api, toAppError } from "./api";
+import {
+  type Category,
+  type Draft,
+  type LaunchItem,
+  type Project,
+  type Settings,
+  api,
+  defaultSettings,
+  toAppError,
+} from "./api";
 import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
 import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
+import { SettingsPage } from "./Settings";
 import type { ProjectActions } from "./ProjectTools";
 import logo from "./logo.svg";
 import { Dot } from "./ui";
@@ -32,11 +42,17 @@ export function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
-  const [failure, setFailure] = useState<{ message: string; retry: () => void; moved?: Project } | null>(null);
+  const [failure, setFailure] = useState<{
+    message: string;
+    retry: () => void;
+    moved?: Project;
+    noTerminal?: boolean;
+  } | null>(null);
   const [launch, setLaunch] = useState<Launch | null>(null);
   const [resuming, setResuming] = useState(false);
   const [query, setQuery] = useState<Query>({ view: "library", ...noFilters, sort: "recent" });
-  const [layout, setLayout] = useState<"grid" | "list">(localStorage.layout === "list" ? "list" : "grid");
+  const [settings, setSettings] = useState<Settings>(defaultSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState({ text: "" });
@@ -59,6 +75,7 @@ export function App() {
         message,
         retry: () => run(action, projectId),
         moved: kind === "folderMissing" ? projects?.find(({ id }) => id === projectId) : undefined,
+        noTerminal: kind === "noTerminal",
       });
     }
   }
@@ -66,6 +83,7 @@ export function App() {
   const reload = async () => setProjects(await api.listProjects());
 
   async function reloadAll() {
+    setSettings(await api.getSettings());
     setCategories(await api.listCategories());
     await reload();
   }
@@ -86,6 +104,28 @@ export function App() {
   useEffect(() => {
     run(reloadAll);
   }, []);
+
+  // System follows Windows, and changes with it.
+  useEffect(() => {
+    const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const theme = settings.theme === "system" ? (dark?.matches === false ? "light" : "dark") : settings.theme;
+      document.documentElement.dataset.theme = theme;
+    };
+    apply();
+    dark?.addEventListener("change", apply);
+    return () => dark?.removeEventListener("change", apply);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
+  }, [settings.reduceMotion]);
+
+  const saveSettings = (next: Settings) =>
+    run(async () => {
+      await api.saveSettings(next);
+      setSettings(next);
+    });
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -135,12 +175,20 @@ export function App() {
     setFailure(null);
     setDialog(null);
     setLaunch(null);
+    setSettingsOpen(false);
     setOpenId(projectId);
   }
 
   function showLibrary() {
     setFailure(null);
+    setSettingsOpen(false);
     setOpenId(null);
+  }
+
+  function showSettings() {
+    setFailure(null);
+    setOpenId(null);
+    setSettingsOpen(true);
   }
 
   /** Changes what the library lists, and leaves the workspace if one is open. */
@@ -246,6 +294,14 @@ export function App() {
           <Tags />
           Manage categories
         </button>
+        <button
+          className={settingsOpen ? "on" : ""}
+          aria-current={settingsOpen ? "page" : undefined}
+          onClick={showSettings}
+        >
+          <Gear />
+          Settings
+        </button>
       </aside>
       {drawer && <div className="shade" onClick={() => setDrawer(false)} />}
 
@@ -292,6 +348,7 @@ export function App() {
                 Locate folder
               </button>
             )}
+            {failure.noTerminal && <button onClick={showSettings}>Choose a terminal</button>}
             <button onClick={failure.retry}>Retry</button>
             <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
               <X />
@@ -299,7 +356,18 @@ export function App() {
           </div>
         )}
 
-        {project ? (
+        {settingsOpen ? (
+          <SettingsPage
+            settings={settings}
+            onChange={saveSettings}
+            run={run}
+            notify={(text) => setToast({ text })}
+            onRestored={() => {
+              browse({ view: "library", ...noFilters });
+              closeDialogAnd(reloadAll, "Backup restored");
+            }}
+          />
+        ) : project ? (
           <Workspace
             key={project.id}
             project={project}
@@ -341,14 +409,11 @@ export function App() {
               projects={projects}
               query={query}
               categoryName={[...categories, uncategorizedRow].find(({ id }) => id === query.categoryId)?.name}
-              layout={layout}
+              layout={settings.layout}
               resuming={resuming}
               actions={actions}
               onQuery={(change) => setQuery({ ...query, ...change })}
-              onLayout={(layout) => {
-                localStorage.layout = layout;
-                setLayout(layout);
-              }}
+              onLayout={(layout) => saveSettings({ ...settings, layout })}
               onNew={() => setDialog({ kind: "project" })}
             />
           )

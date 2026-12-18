@@ -12,6 +12,12 @@ pub enum AppError {
         position: usize,
         error: Box<AppError>,
     },
+    #[error("This backup can't be restored. {0} Nothing was changed.")]
+    Backup(String),
+    #[error("UnFold couldn't update its data. A copy from before the update is in {copy}. {error}")]
+    Update { copy: String, error: String },
+    #[error("UnFold can't find {0}. Choose another terminal in Settings.")]
+    NoTerminal(&'static str),
     #[error("UnFold can't find {0}. Choose it again, or check that its drive is connected.")]
     TargetMissing(String),
     #[error("This folder already belongs to {name}.")]
@@ -37,13 +43,14 @@ impl Serialize for AppError {
             AppError::Duplicate { id, name } => {
                 json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
             }
-            AppError::Invalid(_) | AppError::Action { .. } => json!({ "kind": "invalid", "message": message }),
+            AppError::Invalid(_) | AppError::Action { .. } | AppError::Backup(_) => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
             AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),
-            AppError::Storage(_) => json!({ "kind": "storage", "message": message }),
+            AppError::NoTerminal(_) => json!({ "kind": "noTerminal", "message": message }),
+            AppError::Storage(_) | AppError::Update { .. } => json!({ "kind": "storage", "message": message }),
         }
         .serialize(serializer)
     }

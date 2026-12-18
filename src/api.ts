@@ -66,10 +66,35 @@ export type LaunchItem = {
   command: Command | null;
 };
 
+export type Settings = {
+  theme: "light" | "dark" | "system";
+  reduceMotion: boolean;
+  terminal: "windowsTerminal" | "powerShell" | "commandPrompt";
+  layout: "grid" | "list";
+};
+
+export const defaultSettings: Settings = {
+  theme: "dark",
+  reduceMotion: false,
+  terminal: "windowsTerminal",
+  layout: "grid",
+};
+
+export type BackupSummary = { projects: number; checkpoints: number; resources: number; profiles: number };
+
 export type AppError =
   | { kind: "duplicate"; message: string; projectId: number; projectName: string }
   | {
-      kind: "invalid" | "folderMissing" | "targetMissing" | "notFound" | "archived" | "launch" | "storage" | "unknown";
+      kind:
+        | "invalid"
+        | "folderMissing"
+        | "targetMissing"
+        | "noTerminal"
+        | "notFound"
+        | "archived"
+        | "launch"
+        | "storage"
+        | "unknown";
       message: string;
     };
 
@@ -120,4 +145,12 @@ export const api = {
   pickFolder: (start?: string) => invoke<string | null>("pick_folder", { start }),
   pickFile: (start?: string) => invoke<string | null>("pick_file", { start }),
   pickProgram: () => invoke<string | null>("pick_program"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
+  exportBackup: () => invoke<string | null>("export_backup"),
+  pickBackup: () => invoke<string | null>("pick_backup"),
+  /** Checks the whole backup and counts what it holds, without changing anything. */
+  previewBackup: (file: string) => invoke<BackupSummary>("preview_backup", { file }),
+  restoreBackup: (file: string) => invoke<BackupSummary>("restore_backup", { file }),
 };
