@@ -3,7 +3,8 @@ import type { Project } from "./api";
 
 export type ProjectActions = {
   onOpen: (project: Project) => void;
-  onResume: (project: Project) => void;
+  /** Without a profile, the project's default one opens. */
+  onResume: (project: Project, profileId?: number) => void;
   onOpenFolder: (project: Project) => void;
   onFavorite: (project: Project) => void;
   onArchive: (project: Project) => void;
@@ -14,14 +15,20 @@ export type ProjectActions = {
 type Props = { project: Project; actions: ProjectActions };
 
 /** `label` names the project when several Resume buttons share the page. */
-export function ResumeButton({ project, actions, resuming, label }: Props & { resuming: boolean; label?: string }) {
+export function ResumeButton({
+  project,
+  actions,
+  resuming,
+  label,
+  profileId,
+}: Props & { resuming: boolean; label?: string; profileId?: number }) {
   return (
     <button
       className="primary"
-      title="Open workspace and folder"
+      title="Open what this project needs"
       aria-label={label}
       aria-disabled={resuming}
-      onClick={() => actions.onResume(project)}
+      onClick={() => actions.onResume(project, profileId)}
     >
       <Play fill="currentColor" />
       Resume

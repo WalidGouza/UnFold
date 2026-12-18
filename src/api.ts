@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-// These types mirror the Rust structs in src-tauri/src/library.rs and error.rs.
+// These types mirror the Rust structs in src-tauri/src/library.rs, launch.rs and error.rs.
 
 export const statuses = ["active", "paused", "blocked", "completed"] as const;
 export type Status = (typeof statuses)[number];
@@ -36,9 +36,42 @@ export type ProjectForm = {
 
 export type Draft = { progress: string; nextStep: string; status: Status };
 
+export type Kind = "file" | "folder" | "app" | "link" | "terminal" | "command";
+
+/** Paths inside the project are relative to its folder. */
+export type Item = {
+  name: string;
+  kind: Kind;
+  target: string;
+  app: string | null;
+  args: string[];
+  folder: string;
+};
+
+export type Resource = Item & { id: number; problem: string | null };
+export type Action = Item & { id: number; resourceId: number | null };
+export type ActionForm = Item & { id: number | null; resourceId: number | null };
+export type Profile = { id: number; name: string; isDefault: boolean; actions: Action[] };
+export type Setup = { resources: Resource[]; profiles: Profile[] };
+
+export type Command = { program: string; args: string[]; folder: string };
+
+export type LaunchItem = {
+  actionId: number;
+  name: string;
+  kind: Kind;
+  target: string;
+  state: "ready" | "blocked" | "requested" | "failed" | "skipped";
+  message: string | null;
+  command: Command | null;
+};
+
 export type AppError =
   | { kind: "duplicate"; message: string; projectId: number; projectName: string }
-  | { kind: "invalid" | "folderMissing" | "notFound" | "archived" | "launch" | "storage" | "unknown"; message: string };
+  | {
+      kind: "invalid" | "folderMissing" | "targetMissing" | "notFound" | "archived" | "launch" | "storage" | "unknown";
+      message: string;
+    };
 
 export function toAppError(error: unknown): AppError {
   if (typeof error === "object" && error && "kind" in error) return error as AppError;
@@ -62,6 +95,29 @@ export const api = {
     invoke<void>("save_checkpoint", { projectId, ...draft }),
   openFolder: (projectId: number) => invoke<void>("open_folder", { projectId }),
   openTerminal: (projectId: number) => invoke<void>("open_terminal", { projectId }),
-  resumeProject: (projectId: number) => invoke<void>("resume_project", { projectId }),
-  pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Without a profile, uses the default one. If an action is blocked, nothing opens unless `runAvailable`. */
+  resumeProject: (projectId: number, profileId: number | null, runAvailable: boolean) =>
+    invoke<LaunchItem[]>("resume_project", { projectId, profileId, runAvailable }),
+  runActions: (projectId: number, actionIds: number[]) =>
+    invoke<LaunchItem[]>("run_actions", { projectId, actionIds }),
+  approveCommand: (projectId: number, actionId: number, seen: Command) =>
+    invoke<void>("approve_command", { projectId, actionId, seen }),
+  getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
+  saveResource: (projectId: number, resourceId: number | null, item: Item) =>
+    invoke<void>("save_resource", { projectId, resourceId, item }),
+  removeResource: (projectId: number, resourceId: number, replacement: number | null, removeActions: boolean) =>
+    invoke<void>("remove_resource", { projectId, resourceId, replacement, removeActions }),
+  openResource: (projectId: number, resourceId: number) => invoke<void>("open_resource", { projectId, resourceId }),
+  saveProfile: (
+    projectId: number,
+    profileId: number | null,
+    profile: { name: string; isDefault: boolean; actions: ActionForm[] },
+  ) => invoke<void>("save_profile", { projectId, profileId, profile }),
+  deleteProfile: (projectId: number, profileId: number) => invoke<void>("delete_profile", { projectId, profileId }),
+  previewRelink: (projectId: number, folder: string) =>
+    invoke<Resource[]>("preview_relink", { projectId, folder }),
+  /** The pickers open in `start`. */
+  pickFolder: (start?: string) => invoke<string | null>("pick_folder", { start }),
+  pickFile: (start?: string) => invoke<string | null>("pick_file", { start }),
+  pickProgram: () => invoke<string | null>("pick_program"),
 };

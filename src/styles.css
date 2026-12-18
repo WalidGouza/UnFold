@@ -16,9 +16,10 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.45 "Geist Variable", sans-serif; color: var(--text); color-scheme: dark; background: #0e0f18; }
-h1, h2 { letter-spacing: -0.04em; margin: 0 0 14px; }
+h1, h2, h3 { letter-spacing: -0.04em; margin: 0 0 14px; }
 h1 { font-size: 32px; }
-h1:focus { outline: none; }
+h3 { margin: 6px 0 0; font-size: 18px; }
+h1:focus, h2:focus { outline: none; }
 h1, h2, p, code, .card, [role="alert"], dialog b { overflow-wrap: anywhere; }
 p { white-space: pre-wrap; color: var(--note); }
 small { color: var(--muted); }
@@ -89,7 +90,7 @@ section, article, dialog { min-width: 0; padding: 22px; background: var(--surfac
 .hero .art { position: absolute; top: 0; left: 34%; z-index: -1; width: 66%; mask-image: linear-gradient(90deg, transparent, #000 38%); }
 .hero h1, .hero h2 { max-width: 72%; margin: 4px 0; font-size: 35px; }
 .hero p { max-width: 72%; margin: 3px 0 22px; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hero .state, .hero button:not(.primary), .shortcut { padding: 7px 12px; background: #111325c9; border: 1px solid #777994; border-radius: 9px; }
+.hero .state, .hero button:not(.primary), .hero select, .shortcut { padding: 7px 12px; background: #111325c9; border: 1px solid #777994; border-radius: 9px; }
 
 /* Cards */
 .grid, .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 18px; }
@@ -111,6 +112,8 @@ article .primary { padding: 7px 10px; gap: 6px; font-size: 13px; }
 article:hover .shortcut, article:focus-within .shortcut { opacity: 1; }
 @media (hover: none) { .shortcut { opacity: 1; } }
 
+.columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(275px, 40%)), 1fr)); }
+
 .list article { display: flex; align-items: center; padding: 10px 0; background: transparent; border-width: 0 0 1px; border-radius: 0; }
 .list .card { display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 2px 14px; padding: 6px 10px; }
 .list .card .art { grid-row: 1 / 4; width: 66px; height: 52px; margin: 0; border-radius: 6px; }
@@ -119,6 +122,27 @@ article:hover .shortcut, article:focus-within .shortcut { opacity: 1; }
 .list .line { margin: auto 6px; padding: 0; flex-shrink: 0; }
 .list .shortcut { top: 26px; left: 27px; right: auto; }
 
+.rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rows li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; padding: 8px 12px; border: 1px solid #393c54; border-radius: 9px; }
+.rows li > svg, .choice > svg { flex-shrink: 0; color: var(--muted); }
+.rows li > span:not(.state, .handle) { flex: 1; min-width: 8em; overflow-wrap: anywhere; }
+.rows span > small { display: block; }
+.handle { display: flex; color: var(--muted); cursor: grab; touch-action: none; }
+.rows .fields, .rows dl { flex-basis: 100%; min-width: 0; }
+.fields { display: grid; gap: 12px; padding: 4px 0 8px; }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 4px 0; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+dd code { display: block; }
+.launch { margin-bottom: 22px; }
+
+.choice { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px; }
+.choice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.choice input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: #6e79ff; }
+.path { display: flex; align-items: end; gap: 10px; }
+.path > :first-child { flex: 1; }
+.path > button { white-space: nowrap; }
+
 details { padding: 14px 0; border-top: 1px solid #393c54; }
 
 /* Dialogs */
@@ -126,6 +150,10 @@ dialog { width: min(520px, 90vw); max-height: 94vh; color: white; }
 dialog::backdrop { background: #050612b8; }
 form, label { display: grid; gap: 12px; min-width: 0; }
 dialog .line { margin: 0; }
+dialog .choice { padding: 0; }
+/* The buttons stay in view while a long form scrolls behind them. */
+form > .line:last-child { position: sticky; bottom: -22px; margin: 0 -22px -22px; padding: 14px 22px 22px; background: var(--surface); }
+form > .leaving:last-child { bottom: 0; margin: 0; padding: 12px; background: #411f30; }
 .covers button { width: 16%; height: 48px; padding: 0; overflow: hidden; border: none; }
 .covers [aria-pressed="true"] { outline: 2px solid var(--focus); outline-offset: 2px; }
 

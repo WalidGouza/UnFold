@@ -1,13 +1,15 @@
 mod error;
+mod launch;
 mod library;
 mod platform;
 
-use std::{fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
 use error::Result;
+use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Project, ProjectForm, Status};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
 
 // Commands are the whole bridge: the UI sends IDs and text, never a path to execute.
 
@@ -88,19 +90,130 @@ async fn open_terminal(library: State<'_, Library>, project_id: i64) -> Result<(
 }
 
 #[tauri::command]
-async fn resume_project(library: State<'_, Library>, project_id: i64) -> Result<()> {
-    library.resume(project_id).await
+async fn resume_project(
+    library: State<'_, Library>,
+    project_id: i64,
+    profile_id: Option<i64>,
+    run_available: bool,
+) -> Result<Vec<LaunchItem>> {
+    library.resume(project_id, profile_id, run_available).await
+}
+
+#[tauri::command]
+async fn run_actions(
+    library: State<'_, Library>,
+    project_id: i64,
+    action_ids: Vec<i64>,
+) -> Result<Vec<LaunchItem>> {
+    library.run_actions(project_id, action_ids).await
+}
+
+#[tauri::command]
+async fn approve_command(
+    library: State<'_, Library>,
+    project_id: i64,
+    action_id: i64,
+    seen: Command,
+) -> Result<()> {
+    library.approve_command(project_id, action_id, seen).await
+}
+
+#[tauri::command]
+async fn get_setup(library: State<'_, Library>, project_id: i64) -> Result<Setup> {
+    library.setup(project_id).await
+}
+
+#[tauri::command]
+async fn save_resource(
+    library: State<'_, Library>,
+    project_id: i64,
+    resource_id: Option<i64>,
+    item: Item,
+) -> Result<()> {
+    library.save_resource(project_id, resource_id, item).await
+}
+
+#[tauri::command]
+async fn remove_resource(
+    library: State<'_, Library>,
+    project_id: i64,
+    resource_id: i64,
+    replacement: Option<i64>,
+    remove_actions: bool,
+) -> Result<()> {
+    library
+        .remove_resource(project_id, resource_id, replacement, remove_actions)
+        .await
+}
+
+#[tauri::command]
+async fn open_resource(
+    library: State<'_, Library>,
+    project_id: i64,
+    resource_id: i64,
+) -> Result<()> {
+    library.open_resource(project_id, resource_id).await
+}
+
+#[tauri::command]
+async fn save_profile(
+    library: State<'_, Library>,
+    project_id: i64,
+    profile_id: Option<i64>,
+    profile: ProfileForm,
+) -> Result<()> {
+    library.save_profile(project_id, profile_id, profile).await
+}
+
+#[tauri::command]
+async fn delete_profile(
+    library: State<'_, Library>,
+    project_id: i64,
+    profile_id: i64,
+) -> Result<()> {
+    library.delete_profile(project_id, profile_id).await
+}
+
+#[tauri::command]
+async fn preview_relink(
+    library: State<'_, Library>,
+    project_id: i64,
+    folder: String,
+) -> Result<Vec<Resource>> {
+    library.preview_relink(project_id, &folder).await
 }
 
 /// Shows the native folder chooser. `None` means the user cancelled.
 #[tauri::command]
-async fn pick_folder(window: WebviewWindow) -> Option<String> {
-    let folder = window
-        .dialog()
-        .file()
-        .set_parent(&window)
-        .blocking_pick_folder()?;
+async fn pick_folder(window: WebviewWindow, start: Option<String>) -> Option<String> {
+    let folder = chooser(&window, start).blocking_pick_folder()?;
     Some(folder.to_string())
+}
+
+#[tauri::command]
+async fn pick_file(window: WebviewWindow, start: Option<String>) -> Option<String> {
+    let file = chooser(&window, start).blocking_pick_file()?;
+    Some(file.to_string())
+}
+
+/// Starts in the Start menu. Windows gives back the program behind a chosen shortcut.
+#[tauri::command]
+async fn pick_program(window: WebviewWindow) -> Option<String> {
+    let start_menu = env::var("ProgramData")
+        .ok()
+        .map(|data| data + r"\Microsoft\Windows\Start Menu\Programs");
+    let program = chooser(&window, start_menu)
+        .add_filter("Programs", &["exe", "lnk"])
+        .blocking_pick_file()?;
+    Some(program.to_string())
+}
+
+fn chooser(window: &WebviewWindow, start: Option<String>) -> FileDialogBuilder<Wry> {
+    let dialog = window.dialog().file().set_parent(window);
+    match start {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
 }
 
 fn open_library(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -150,7 +263,18 @@ pub fn run() {
             open_folder,
             open_terminal,
             resume_project,
-            pick_folder
+            run_actions,
+            approve_command,
+            get_setup,
+            save_resource,
+            remove_resource,
+            open_resource,
+            save_profile,
+            delete_profile,
+            preview_relink,
+            pick_folder,
+            pick_file,
+            pick_program
         ])
         .run(tauri::generate_context!())
         .expect("UnFold failed to start");

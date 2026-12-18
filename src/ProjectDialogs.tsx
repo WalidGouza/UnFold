@@ -1,6 +1,6 @@
 import { FolderOpen } from "lucide-react";
-import { useRef, useState } from "react";
-import { type Category, type Project, api, toAppError } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { type Category, type Project, type Resource, api, toAppError } from "./api";
 import { CoverField } from "./Cover";
 import { FormDialog } from "./Dialog";
 import { CategoryField, Field, StatusField } from "./ui";
@@ -34,6 +34,22 @@ export function ProjectDialog({ project, defaultCover, categories, onClose, onSa
   const change = (part: Partial<typeof form>) => setForm({ ...form, ...part });
   // The folder name is only a suggestion: once the project has its own name, that one wins.
   const name = form.typedName ?? folderName(form.rootPath);
+
+  // A moved project takes the files inside it along: show which ones are in the new folder.
+  const [followers, setFollowers] = useState<Resource[]>([]);
+  const movedTo = project && form.rootPath !== project.rootPath ? form.rootPath : "";
+  useEffect(() => {
+    setFollowers([]);
+    if (!movedTo) return;
+    let current = true;
+    api.previewRelink(project!.id, movedTo).then(
+      (found) => current && setFollowers(found),
+      // Saving checks the folder again and explains the problem.
+      () => {},
+    );
+    return () => void (current = false);
+  }, [movedTo]);
+  const missing = followers.filter(({ problem }) => problem);
 
   async function browse() {
     setPickError("");
@@ -87,6 +103,19 @@ export function ProjectDialog({ project, defaultCover, categories, onClose, onSa
       </button>
       <code>{form.rootPath}</code>
       {pickError && <div role="alert">{pickError}</div>}
+      {followers.length > 0 && (
+        <div role="status">
+          <small>
+            {followers.length - missing.length} of {followers.length} saved items inside the project are in this folder.
+            {missing.length > 0 && " Missing, and left for you to repair:"}
+          </small>
+          {missing.map(({ kind, id, name, target }) => (
+            <p key={`${kind} ${id}`}>
+              {name} · {target}
+            </p>
+          ))}
+        </div>
+      )}
       <Field label="Project name">
         <input required value={name} onChange={(e) => change({ typedName: e.target.value })} />
       </Field>
@@ -115,7 +144,7 @@ export function RemoveProjectDialog({ project, onClose, onSaved }: RemoveProps) 
       onClose={onClose}
     >
       <p>
-        Delete “{project.name}” and all its local checkpoints from UnFold? You cannot undo this. Files in{" "}
+        Delete “{project.name}” and all its local checkpoints, resources and launch profiles from UnFold? You cannot undo this. Files in{" "}
         {project.rootPath} will stay untouched.
       </p>
     </FormDialog>

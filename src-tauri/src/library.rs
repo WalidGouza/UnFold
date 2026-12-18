@@ -1,4 +1,4 @@
-//! Projects and checkpoints: validation, storage and the Resume fallback.
+//! Projects, categories and checkpoints: validation and storage.
 
 use std::{
     collections::HashSet,
@@ -88,8 +88,8 @@ pub struct ProjectForm {
 }
 
 pub struct Library {
-    db: SqlitePool,
-    platform: Box<dyn Platform>,
+    pub(crate) db: SqlitePool,
+    pub(crate) platform: Box<dyn Platform>,
 }
 
 impl Library {
@@ -324,9 +324,8 @@ impl Library {
         Ok(self.platform.open_terminal(&root)?)
     }
 
-    /// Without launch profiles, Resume opens the project folder and counts as activity.
-    pub async fn resume(&self, project_id: i64) -> Result<()> {
-        self.open_folder(project_id).await?;
+    /// Resuming a project counts as activity.
+    pub(crate) async fn touch(&self, project_id: i64) -> Result<()> {
         sqlx::query("UPDATE projects SET last_activity_at = ? WHERE id = ?")
             .bind(now_ms())
             .bind(project_id)
@@ -335,14 +334,14 @@ impl Library {
         Ok(())
     }
 
-    async fn accessible_root(&self, project_id: i64) -> Result<PathBuf> {
+    pub(crate) async fn accessible_root(&self, project_id: i64) -> Result<PathBuf> {
         let root = self.active_root(project_id).await?;
         check_folder(Path::new(&root))?;
         Ok(root.into())
     }
 
     /// The project's folder as stored. An archived project is read-only until it's restored.
-    async fn active_root(&self, project_id: i64) -> Result<String> {
+    pub(crate) async fn active_root(&self, project_id: i64) -> Result<String> {
         let project: Option<(String, bool)> =
             sqlx::query_as("SELECT root_path, archived FROM projects WHERE id = ?")
                 .bind(project_id)
@@ -366,9 +365,7 @@ impl Library {
         if !allow_duplicate {
             self.reject_duplicate(&root, project_id).await?;
         }
-        root.into_os_string().into_string().map_err(|_| {
-            AppError::Invalid("This folder path contains characters UnFold can't store.")
-        })
+        path_text(root)
     }
 
     /// Compares canonical paths, so case, links and `..` don't hide a duplicate.
@@ -445,7 +442,13 @@ fn normalize_root(input: &str) -> Result<PathBuf> {
     Ok(root)
 }
 
-fn check_folder(folder: &Path) -> Result<()> {
+pub(crate) fn path_text(path: PathBuf) -> Result<String> {
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| AppError::Invalid("This path contains characters UnFold can't store."))
+}
+
+pub(crate) fn check_folder(folder: &Path) -> Result<()> {
     // Listing the folder proves more than "it exists": we also have permission to read it.
     fs::read_dir(folder)
         .map(drop)
@@ -460,21 +463,27 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::launch::Command;
     use std::{
         io,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, MutexGuard},
     };
     use tempfile::TempDir;
 
     /// Records each request instead of opening anything.
     #[derive(Clone, Default)]
-    struct FakePlatform(Arc<Mutex<Vec<(&'static str, PathBuf)>>>);
+    pub(crate) struct FakePlatform(Arc<Mutex<Calls>>);
+
+    type Calls = Vec<(&'static str, PathBuf)>;
 
     impl FakePlatform {
-        fn calls(&self) -> Vec<(&'static str, PathBuf)> {
-            self.0.lock().unwrap().clone()
+        fn calls(&self) -> Calls {
+            self.calls_mut().clone()
+        }
+        pub(crate) fn calls_mut(&self) -> MutexGuard<'_, Calls> {
+            self.0.lock().unwrap()
         }
     }
 
@@ -487,21 +496,33 @@ mod tests {
             self.0.lock().unwrap().push(("terminal", folder.into()));
             Ok(())
         }
+        fn open(&self, target: &str) -> io::Result<()> {
+            self.calls_mut().push(("open", target.into()));
+            Ok(())
+        }
+        fn start(&self, command: &Command) -> io::Result<()> {
+            let line = [vec![command.program.clone()], command.args.clone()].concat();
+            self.calls_mut().push(("start", line.join("|").into()));
+            if command.program.ends_with("broken.exe") {
+                return Err(io::Error::other("The app is damaged."));
+            }
+            Ok(())
+        }
     }
 
-    async fn open(dir: &TempDir, platform: &FakePlatform) -> Library {
+    pub(crate) async fn open(dir: &TempDir, platform: &FakePlatform) -> Library {
         Library::open(&dir.path().join("test.db"), Box::new(platform.clone()))
             .await
             .unwrap()
     }
 
-    fn folder(dir: &TempDir, name: &str) -> PathBuf {
+    pub(crate) fn folder(dir: &TempDir, name: &str) -> PathBuf {
         let folder = dir.path().join(name);
         fs::create_dir(&folder).unwrap();
         folder
     }
 
-    fn new_project(root: &Path) -> ProjectForm {
+    pub(crate) fn new_project(root: &Path) -> ProjectForm {
         ProjectForm {
             name: "Storefront".into(),
             root_path: root.to_str().unwrap().into(),
@@ -570,7 +591,7 @@ mod tests {
         library.checkpoints(id).await.unwrap();
         assert!(platform.calls().is_empty());
 
-        library.resume(id).await.unwrap();
+        library.resume(id, None, false).await.unwrap();
         assert_eq!(platform.calls(), [("folder", root)]);
         assert!(library.projects().await.unwrap()[0].last_activity_at > 1);
     }
@@ -656,7 +677,7 @@ mod tests {
         fs::remove_dir(&root).unwrap();
 
         assert!(matches!(
-            library.resume(id).await,
+            library.resume(id, None, false).await,
             Err(AppError::FolderMissing(_))
         ));
         assert!(matches!(
@@ -678,7 +699,7 @@ mod tests {
             .update_project(id, new_project(&moved))
             .await
             .unwrap();
-        library.resume(id).await.unwrap();
+        library.resume(id, None, false).await.unwrap();
         assert_eq!(platform.calls(), [("folder", moved.clone())]);
 
         let other = folder(&dir, "other");
@@ -789,7 +810,7 @@ mod tests {
         library.set_favorite(id, true).await.unwrap();
         library.set_archived(id, true).await.unwrap();
         for blocked in [
-            library.resume(id).await,
+            library.resume(id, None, false).await.map(drop),
             library.open_folder(id).await,
             library.open_terminal(id).await,
             library.set_favorite(id, false).await,

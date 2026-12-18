@@ -10,6 +10,8 @@ type Props = {
   /** What is still missing keeps the submit button off. */
   complete?: boolean;
   danger?: boolean;
+  /** For a dialog that has nothing to cancel. */
+  submitOnly?: boolean;
   errorAction?: ReactNode;
   /** Must only save: if it throws, the draft stays open and the user can retry. */
   onSave: () => Promise<void>;
@@ -135,9 +137,13 @@ export function FormDialog({ complete = true, ...props }: Props) {
           </div>
         ) : (
           <div key="editing" className="line">
-            <button type="button" disabled={busy} onClick={close}>
-              Cancel
-            </button>
+            {props.submitOnly ? (
+              <span />
+            ) : (
+              <button type="button" disabled={busy} onClick={close}>
+                Cancel
+              </button>
+            )}
             <button className={props.danger ? "danger" : "primary"} disabled={busy || !complete}>
               {error?.kind === "storage" ? "Retry" : props.submitLabel}
             </button>

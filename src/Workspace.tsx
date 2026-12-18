@@ -1,9 +1,22 @@
-import { ArchiveRestore, Check, ChevronLeft, Copy, FolderOpen, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, Copy, FolderOpen, Plus, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Checkpoint, type Project, api } from "./api";
+import { type Checkpoint, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import type { Launch } from "./App";
 import { Hero } from "./Hero";
+import { KindIcon, kinds } from "./items";
+import { LaunchPanel, isReview } from "./LaunchPanel";
+import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, countActions } from "./ProfileDialogs";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
+import { RemoveResourceDialog, ResourceDialog, ResourcesDialog } from "./ResourceDialogs";
 import { Time } from "./ui";
+
+/** `back` is the list a dialog was opened from, and returns to. */
+type OpenDialog =
+  | { kind: "resources" | "profiles" }
+  | { kind: "resource"; resource?: Resource; back: boolean }
+  | { kind: "removeResource"; resource: Resource }
+  | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
+  | { kind: "removeProfile"; profile: Profile };
 
 type Props = {
   project: Project;
@@ -12,6 +25,12 @@ type Props = {
   actions: ProjectActions;
   /** Runs an action and shows its failure with a Retry button. */
   run: (action: () => Promise<void>, projectId?: number) => void;
+  launch: Launch | null;
+  onRunAvailable: () => void;
+  onRun: (actionIds: number[]) => void;
+  onApprove: (item: LaunchItem) => void;
+  onCloseLaunch: () => void;
+  notify: (text: string) => void;
   onCopyPath: () => void;
   onBack: () => void;
   /** Without a checkpoint, the draft starts from the latest values. */
@@ -19,8 +38,12 @@ type Props = {
 };
 
 export function Workspace(props: Props) {
-  const { project, backLabel, resuming, actions, run, onCopyPath, onBack, onWrapUp } = props;
+  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onWrapUp } = props;
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
+  const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  /** A profile picked for the next launch only. */
+  const [chosenId, setChosenId] = useState<number>();
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => heading.current!.focus({ preventScroll: true }), []);
@@ -30,6 +53,44 @@ export function Workspace(props: Props) {
     run(async () => setCheckpoints(await api.listCheckpoints(project.id)));
   }, [project.id, project.lastActivityAt]);
 
+  const loadSetup = () => run(async () => setSetup(await api.getSetup(project.id)), project.id);
+  useEffect(() => void loadSetup(), [project.id, project.rootPath, project.lastActivityAt]);
+
+  // Once something was launched, Resume goes back to the default.
+  useEffect(() => {
+    if (launch && !isReview(launch.items)) setChosenId(undefined);
+  }, [launch]);
+
+  const { resources, profiles } = setup;
+  const usable = profiles.filter(({ actions }) => actions.length > 0);
+  const standard = usable.find(({ isDefault }) => isDefault);
+  const selected = usable.find(({ id }) => id === chosenId) ?? standard;
+
+  function explain() {
+    if (!selected) return "Opens the project folder";
+    if (selected === standard) return `Runs ${countActions(selected.actions.length)}`;
+    return standard ? `Only this time. ${standard.name} stays the default.` : "Only this time";
+  }
+
+  function changed(done: string, back: OpenDialog | null) {
+    setDialog(back);
+    notify(done);
+    loadSetup();
+    // What the review showed may no longer be true.
+    if (launch && isReview(launch.items)) props.onCloseLaunch();
+  }
+
+  /** Opens the editor of whatever holds the target of this action. */
+  function repair({ actionId }: LaunchItem) {
+    const profile = profiles.find(({ actions }) => actions.some(({ id }) => id === actionId));
+    const resourceId = profile?.actions.find(({ id }) => id === actionId)?.resourceId;
+    const resource = resources.find(({ id }) => id === resourceId);
+    if (resource) setDialog({ kind: "resource", resource, back: false });
+    else if (profile) setDialog({ kind: "profile", profile, actionId, back: false });
+  }
+
+  const toResources = { kind: "resources" } as const;
+  const toProfiles = { kind: "profiles" } as const;
   return (
     <div className="enter">
       <div className="line">
@@ -65,12 +126,41 @@ export function Workspace(props: Props) {
           </>
         ) : (
           <>
-            <ResumeButton project={project} actions={actions} resuming={resuming} />
+            <ResumeButton project={project} actions={actions} resuming={resuming} profileId={chosenId} />
+            {usable.length > 0 && (
+              <select
+                aria-label="Launch profile"
+                value={selected?.id ?? ""}
+                onChange={(e) => setChosenId(Number(e.target.value) || undefined)}
+              >
+                {!standard && <option value="">Project folder</option>}
+                {usable.map(({ id, name }) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
             {!project.nextStep && <button onClick={() => onWrapUp()}>Add next step</button>}
-            <small>Opens the project folder</small>
+            <small>{explain()}</small>
           </>
         )}
       </Hero>
+
+      {launch && !project.archived && (
+        <LaunchPanel
+          items={launch.items}
+          busy={resuming}
+          onRunAvailable={props.onRunAvailable}
+          onRun={props.onRun}
+          onApprove={props.onApprove}
+          onEdit={repair}
+          onClose={() => {
+            props.onCloseLaunch();
+            heading.current!.focus({ preventScroll: true });
+          }}
+        />
+      )}
 
       <section className="line" aria-label="Project folder">
         <code>{project.rootPath}</code>
@@ -98,6 +188,45 @@ export function Workspace(props: Props) {
           {!project.archived && <button onClick={() => onWrapUp()}>Add checkpoint</button>}
         </section>
         <section>
+          <div className="line">
+            <h2>Launch profiles</h2>
+            {!project.archived && profiles.length > 0 && (
+              <button
+                title="Manage launch profiles"
+                aria-label="Manage launch profiles"
+                onClick={() => setDialog(toProfiles)}
+              >
+                <Settings />
+              </button>
+            )}
+          </div>
+          {profiles.length === 0 && <p>A profile opens several things at once when you resume.</p>}
+          {profiles.map((profile) => (
+            <label key={profile.id} className={profile === selected ? "choice active" : "choice"}>
+              <input
+                type="radio"
+                name="profile"
+                disabled={project.archived || !profile.actions.length}
+                checked={profile === selected}
+                onChange={() => setChosenId(profile.id)}
+              />
+              <span>
+                {profile.name}
+                <small>
+                  {profile.isDefault && " Default"}
+                  {!profile.actions.length && " No actions"}
+                </small>
+              </span>
+              {[...new Set(profile.actions.map(({ kind }) => kind))].map((kind) => (
+                <KindIcon key={kind} kind={kind} />
+              ))}
+            </label>
+          ))}
+          {!project.archived && profiles.length === 0 && (
+            <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
+          )}
+        </section>
+        <section>
           <h2>Checkpoint history</h2>
           {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
           {checkpoints.map((checkpoint) => (
@@ -111,7 +240,95 @@ export function Workspace(props: Props) {
             </details>
           ))}
         </section>
+        <section>
+          <div className="line">
+            <h2>Resources</h2>
+            {!project.archived && (
+              <button title="Manage resources" aria-label="Manage resources" onClick={() => setDialog(toResources)}>
+                <Plus />
+              </button>
+            )}
+          </div>
+          {resources.length === 0 && <p>Keep the files, folders, apps and links you need here.</p>}
+          <ul className="rows">
+            {resources.map((resource) => (
+              <li key={resource.id}>
+                <KindIcon kind={resource.kind} />
+                <span>
+                  <b>{resource.name}</b>
+                  <small>{resource.problem ? "Can’t be opened right now" : kinds[resource.kind].label}</small>
+                </span>
+                {!project.archived && (
+                  <div className="tools">
+                    <button
+                      title="Open"
+                      aria-label={`Open ${resource.name}`}
+                      onClick={() => run(() => api.openResource(project.id, resource.id), project.id)}
+                    >
+                      <ArrowUpRight />
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
+
+      {/* One dialog at a time: each kind is its own component, so changing the kind opens a new dialog. */}
+      {dialog?.kind === "resources" && (
+        <ResourcesDialog
+          project={project}
+          setup={setup}
+          onEdit={(resource) => setDialog({ kind: "resource", resource, back: true })}
+          onRemove={(resource) => setDialog({ kind: "removeResource", resource })}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "resource" && (
+        <ResourceDialog
+          project={project}
+          resource={dialog.resource}
+          onClose={() => setDialog(dialog.back ? toResources : null)}
+          onSaved={() => changed("Resource saved", dialog.back ? toResources : null)}
+        />
+      )}
+      {dialog?.kind === "removeResource" && (
+        <RemoveResourceDialog
+          project={project}
+          setup={setup}
+          resource={dialog.resource}
+          onClose={() => setDialog(toResources)}
+          onSaved={() => changed("Resource removed", toResources)}
+        />
+      )}
+      {dialog?.kind === "profiles" && (
+        <ProfilesDialog
+          setup={setup}
+          onEdit={(profile, copy) => setDialog({ kind: "profile", profile, copy, back: true })}
+          onRemove={(profile) => setDialog({ kind: "removeProfile", profile })}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "profile" && (
+        <ProfileDialog
+          project={project}
+          setup={setup}
+          profile={dialog.profile}
+          copy={dialog.copy}
+          actionId={dialog.actionId}
+          onClose={() => setDialog(dialog.back ? toProfiles : null)}
+          onSaved={() => changed("Profile saved", dialog.back ? toProfiles : null)}
+        />
+      )}
+      {dialog?.kind === "removeProfile" && (
+        <RemoveProfileDialog
+          project={project}
+          profile={dialog.profile}
+          onClose={() => setDialog(toProfiles)}
+          onSaved={() => changed("Profile deleted", toProfiles)}
+        />
+      )}
     </div>
   );
 }

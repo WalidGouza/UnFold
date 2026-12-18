@@ -1,0 +1,1172 @@
+//! Resources and launch profiles: what Resume opens, and the checks that come before.
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{self, Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqliteConnection, types::Json};
+use tauri::Url;
+
+use crate::{
+    error::{AppError, Result},
+    library::{Library, check_folder, path_text},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum Kind {
+    File,
+    Folder,
+    App,
+    Link,
+    Terminal,
+    Command,
+}
+
+/// Something UnFold can open. Paths inside the project are relative to its folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
+pub struct Item {
+    pub name: String,
+    pub kind: Kind,
+    pub target: String,
+    pub app: Option<String>,
+    pub args: Json<Vec<String>>,
+    pub folder: String,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct Resource {
+    pub id: i64,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub item: Item,
+    /// Why it can't be opened right now.
+    #[sqlx(skip)]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Action {
+    pub id: i64,
+    #[serde(skip)]
+    profile_id: i64,
+    pub resource_id: Option<i64>,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub item: Item,
+    #[serde(skip)]
+    approved: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+    pub is_default: bool,
+    /// Without actions, the profile can't be launched or be the default.
+    #[sqlx(skip)]
+    pub actions: Vec<Action>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Setup {
+    pub resources: Vec<Resource>,
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileForm {
+    pub name: String,
+    pub is_default: bool,
+    pub actions: Vec<ActionForm>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionForm {
+    /// Set for an action the profile already has.
+    pub id: Option<i64>,
+    /// When set, the resource says what to open and `item` is ignored.
+    pub resource_id: Option<i64>,
+    #[serde(flatten)]
+    pub item: Item,
+}
+
+/// A program exactly as it will run. The user approves this, not the form they filled in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub program: String,
+    pub args: Vec<String>,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// Passed every check, but nothing has been opened.
+    Ready,
+    /// Can't run as it is, and nothing has been opened.
+    Blocked,
+    /// Windows accepted the request. The app may still be starting.
+    Requested,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchItem {
+    pub action_id: i64,
+    pub name: String,
+    pub kind: Kind,
+    pub target: String,
+    pub state: State,
+    pub message: Option<String>,
+    /// Set when the command still needs the user's approval.
+    pub command: Option<Command>,
+}
+
+/// A target that passed its checks, ready to hand to Windows.
+enum Launch {
+    Open(String),
+    Folder(PathBuf),
+    Terminal,
+    Start(Command),
+}
+
+impl Library {
+    pub async fn setup(&self, project_id: i64) -> Result<Setup> {
+        let root: String = sqlx::query_scalar("SELECT root_path FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let mut resources = self.resources(project_id).await?;
+        for resource in &mut resources {
+            resource.problem = resolve(Path::new(&root), &resource.item)
+                .err()
+                .map(|error| error.to_string());
+        }
+        let mut profiles: Vec<Profile> = sqlx::query_as(
+            "SELECT id, name, is_default FROM profiles WHERE project_id = ? ORDER BY id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.db)
+        .await?;
+        for action in self.actions(project_id).await? {
+            if let Some(profile) = profiles.iter_mut().find(|p| p.id == action.profile_id) {
+                profile.actions.push(action);
+            }
+        }
+        Ok(Setup {
+            resources,
+            profiles,
+        })
+    }
+
+    pub async fn save_resource(
+        &self,
+        project_id: i64,
+        resource_id: Option<i64>,
+        item: Item,
+    ) -> Result<()> {
+        let root = self.active_root(project_id).await?;
+        if matches!(item.kind, Kind::Terminal | Kind::Command) {
+            return Err(AppError::Invalid("Add this to a launch profile instead."));
+        }
+        let resources = self.resources(project_id).await?;
+        let previous = match resource_id {
+            Some(id) => Some(find_resource(&resources, id)?),
+            None => None,
+        };
+        let item = checked(Path::new(&root), item, previous.map(|r| &r.item))?;
+        // An existing ID updates its row, and no ID adds one.
+        sqlx::query(
+            "INSERT INTO resources (id, project_id, name, kind, target, app) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE
+                SET name = excluded.name, kind = excluded.kind, target = excluded.target, app = excluded.app",
+        )
+        .bind(resource_id)
+        .bind(project_id)
+        .bind(item.name)
+        .bind(item.kind)
+        .bind(item.target)
+        .bind(item.app)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// Profiles that use the resource need a decision first: another resource, or no action at all.
+    pub async fn remove_resource(
+        &self,
+        project_id: i64,
+        resource_id: i64,
+        replacement: Option<i64>,
+        remove_actions: bool,
+    ) -> Result<()> {
+        self.active_root(project_id).await?;
+        let resources = self.resources(project_id).await?;
+        find_resource(&resources, resource_id)?;
+        if let Some(id) = replacement {
+            find_resource(&resources, id)?;
+        }
+        let actions = self.actions(project_id).await?;
+        let in_use = actions.iter().any(|a| a.resource_id == Some(resource_id));
+
+        let mut tx = self.db.begin().await?;
+        if let Some(replacement) = replacement.filter(|id| *id != resource_id) {
+            sqlx::query("UPDATE actions SET resource_id = ? WHERE resource_id = ?")
+                .bind(replacement)
+                .bind(resource_id)
+                .execute(&mut *tx)
+                .await?;
+        } else if remove_actions {
+            sqlx::query("DELETE FROM actions WHERE resource_id = ?")
+                .bind(resource_id)
+                .execute(&mut *tx)
+                .await?;
+        } else if in_use {
+            return Err(AppError::Invalid(
+                "Launch profiles use this resource. Choose what happens to their actions.",
+            ));
+        }
+        sqlx::query("DELETE FROM resources WHERE id = ?")
+            .bind(resource_id)
+            .execute(&mut *tx)
+            .await?;
+        clear_empty_defaults(&mut tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn open_resource(&self, project_id: i64, resource_id: i64) -> Result<()> {
+        // Only the resource is checked: a web link still opens while the project folder is away.
+        let root = self.active_root(project_id).await?;
+        let resources = self.resources(project_id).await?;
+        let resource = find_resource(&resources, resource_id)?;
+        let launch = resolve(Path::new(&root), &resource.item)?;
+        self.dispatch(Path::new(&root), &launch)
+    }
+
+    pub async fn save_profile(
+        &self,
+        project_id: i64,
+        profile_id: Option<i64>,
+        form: ProfileForm,
+    ) -> Result<()> {
+        let root = self.active_root(project_id).await?;
+        let root = Path::new(&root);
+        let name = form.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Invalid("Enter a profile name."));
+        }
+        let Setup {
+            resources,
+            mut profiles,
+        } = self.setup(project_id).await?;
+        let previous = match profile_id {
+            Some(id) => {
+                let index = profiles
+                    .iter()
+                    .position(|profile| profile.id == id)
+                    .ok_or(AppError::Invalid("This profile no longer exists."))?;
+                Some(profiles.remove(index))
+            }
+            None => None,
+        };
+        if profiles
+            .iter()
+            .any(|other| other.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(AppError::Invalid(
+                "Another profile already has this name. Choose a different one.",
+            ));
+        }
+        // The first profile that can launch becomes the default without being asked.
+        let is_first = profiles.iter().all(|other| other.actions.is_empty())
+            && previous.as_ref().is_none_or(|old| old.actions.is_empty());
+        let is_default = !form.actions.is_empty() && (form.is_default || is_first);
+
+        let mut old_actions: HashMap<i64, Action> = previous
+            .into_iter()
+            .flat_map(|profile| profile.actions)
+            .map(|action| (action.id, action))
+            .collect();
+        let mut actions = Vec::new();
+        for (index, action) in form.actions.into_iter().enumerate() {
+            let old = action.id.and_then(|id| old_actions.remove(&id));
+            let item = match action.resource_id {
+                Some(id) => {
+                    find_resource(&resources, id)?;
+                    None
+                }
+                None => {
+                    let item = checked(root, action.item, old.as_ref().map(|a| &a.item));
+                    Some(item.map_err(|error| AppError::Action {
+                        position: index + 1,
+                        error: Box::new(error),
+                    })?)
+                }
+            };
+            actions.push((old, action.resource_id, item));
+        }
+
+        let mut tx = self.db.begin().await?;
+        if is_default {
+            sqlx::query("UPDATE profiles SET is_default = 0 WHERE project_id = ?")
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let profile_id: i64 = sqlx::query_scalar(
+            "INSERT INTO profiles (id, project_id, name, is_default) VALUES (?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, is_default = excluded.is_default
+             RETURNING id",
+        )
+        .bind(profile_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(is_default)
+        .fetch_one(&mut *tx)
+        .await?;
+        // Rewriting the list keeps the order simple. Known actions keep their ID and approval.
+        sqlx::query("DELETE FROM actions WHERE profile_id = ?")
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await?;
+        for (position, (old, resource_id, item)) in actions.into_iter().enumerate() {
+            let (id, approved) = old.map(|a| (a.id, a.approved)).unzip();
+            let item = item.as_ref();
+            sqlx::query(
+                "INSERT INTO actions (id, profile_id, position, resource_id, name, kind, target, app, args, folder, approved)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(profile_id)
+            .bind(position as i64)
+            .bind(resource_id)
+            .bind(item.map(|i| &i.name))
+            .bind(item.map(|i| i.kind))
+            .bind(item.map(|i| &i.target))
+            .bind(item.and_then(|i| i.app.as_ref()))
+            .bind(item.map(|i| &i.args))
+            .bind(item.map(|i| &i.folder))
+            .bind(approved.flatten())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Deleting the default leaves none, so Resume opens the folder until the user picks another.
+    pub async fn delete_profile(&self, project_id: i64, profile_id: i64) -> Result<()> {
+        self.active_root(project_id).await?;
+        sqlx::query("DELETE FROM profiles WHERE id = ? AND project_id = ?")
+            .bind(profile_id)
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Opens the chosen profile, or the default one. Without either, opens the project folder.
+    ///
+    /// Every action is checked before the first one runs. If any is blocked, nothing opens and
+    /// the list comes back for review, unless the user already chose to `run_available`.
+    pub async fn resume(
+        &self,
+        project_id: i64,
+        profile_id: Option<i64>,
+        run_available: bool,
+    ) -> Result<Vec<LaunchItem>> {
+        let root = self.accessible_root(project_id).await?;
+        let profiles = self.setup(project_id).await?.profiles;
+        let profile = match profile_id {
+            Some(id) => Some(
+                profiles
+                    .into_iter()
+                    .find(|profile| profile.id == id)
+                    .ok_or(AppError::Invalid("This profile no longer exists."))?,
+            ),
+            None => profiles.into_iter().find(|profile| profile.is_default),
+        };
+        let Some(profile) = profile else {
+            self.platform.open_folder(&root)?;
+            self.touch(project_id).await?;
+            return Ok(Vec::new());
+        };
+        if profile.actions.is_empty() {
+            return Err(AppError::Invalid("This profile has no actions yet."));
+        }
+
+        let checks: Vec<_> = profile.actions.iter().map(|a| check(&root, a)).collect();
+        if !run_available && checks.iter().any(|(item, _)| item.state == State::Blocked) {
+            return Ok(checks.into_iter().map(|(item, _)| item).collect());
+        }
+        let items = self.run(&root, checks);
+        if items.iter().any(|item| item.state == State::Requested) {
+            self.touch(project_id).await?;
+        }
+        Ok(items)
+    }
+
+    /// Runs single actions again, after a failure or when the user asks. The rest stay untouched.
+    pub async fn run_actions(
+        &self,
+        project_id: i64,
+        action_ids: Vec<i64>,
+    ) -> Result<Vec<LaunchItem>> {
+        let root = self.accessible_root(project_id).await?;
+        let actions = self.actions(project_id).await?;
+        let checks: Vec<_> = actions
+            .iter()
+            .filter(|action| action_ids.contains(&action.id))
+            .map(|action| check(&root, action))
+            .collect();
+        if checks.len() != action_ids.len() {
+            return Err(AppError::Invalid(
+                "This action is no longer in the profile. Resume again to use the current one.",
+            ));
+        }
+        Ok(self.run(&root, checks))
+    }
+
+    /// `seen` is what the approval showed. Anything else means the command changed meanwhile.
+    pub async fn approve_command(
+        &self,
+        project_id: i64,
+        action_id: i64,
+        seen: Command,
+    ) -> Result<()> {
+        let root = self.accessible_root(project_id).await?;
+        let actions = self.actions(project_id).await?;
+        let current = actions
+            .iter()
+            .find(|action| action.id == action_id && action.item.kind == Kind::Command)
+            .map(|action| resolve(&root, &action.item))
+            .transpose()?;
+        match current {
+            Some(Launch::Start(command)) if command == seen => {
+                sqlx::query("UPDATE actions SET approved = ? WHERE id = ?")
+                    .bind(fingerprint(&command))
+                    .bind(action_id)
+                    .execute(&self.db)
+                    .await?;
+                Ok(())
+            }
+            _ => Err(AppError::Invalid(
+                "This command changed. Resume again to review it.",
+            )),
+        }
+    }
+
+    /// Lists what would follow the project to `folder`, with a problem for each missing target.
+    pub async fn preview_relink(&self, project_id: i64, folder: &str) -> Result<Vec<Resource>> {
+        let folder = Path::new(folder);
+        check_folder(folder)?;
+        let resources = self.resources(project_id).await?.into_iter();
+        let actions = self.actions(project_id).await?.into_iter();
+        Ok(resources
+            .map(|resource| (resource.id, resource.item))
+            .chain(
+                actions
+                    .filter(|action| action.resource_id.is_none())
+                    .map(|action| (action.id, action.item)),
+            )
+            .filter(|(_, item)| follows_project(item))
+            .map(|(id, item)| Resource {
+                id,
+                problem: resolve(folder, &item).err().map(|error| error.to_string()),
+                item,
+            })
+            .collect())
+    }
+
+    async fn resources(&self, project_id: i64) -> Result<Vec<Resource>> {
+        Ok(sqlx::query_as(
+            "SELECT id, name, kind, target, app, '[]' AS args, '' AS folder
+             FROM resources WHERE project_id = ? ORDER BY id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.db)
+        .await?)
+    }
+
+    async fn actions(&self, project_id: i64) -> Result<Vec<Action>> {
+        Ok(sqlx::query_as(
+            "SELECT a.id, a.profile_id, a.resource_id, a.approved,
+                    coalesce(r.name, a.name) AS name, coalesce(r.kind, a.kind) AS kind,
+                    coalesce(r.target, a.target) AS target, coalesce(r.app, a.app) AS app,
+                    coalesce(a.args, '[]') AS args, coalesce(a.folder, '') AS folder
+             FROM actions a
+             JOIN profiles p ON p.id = a.profile_id
+             LEFT JOIN resources r ON r.id = a.resource_id
+             WHERE p.project_id = ?
+             ORDER BY a.profile_id, a.position",
+        )
+        .bind(project_id)
+        .fetch_all(&self.db)
+        .await?)
+    }
+
+    /// One failure doesn't stop the actions after it.
+    fn run(&self, root: &Path, checks: Vec<(LaunchItem, Option<Launch>)>) -> Vec<LaunchItem> {
+        checks
+            .into_iter()
+            .map(|(mut item, launch)| {
+                item.state = match launch.map(|launch| self.dispatch(root, &launch)) {
+                    None => State::Skipped,
+                    Some(Ok(())) => State::Requested,
+                    Some(Err(error)) => {
+                        item.message = Some(error.to_string());
+                        State::Failed
+                    }
+                };
+                item
+            })
+            .collect()
+    }
+
+    fn dispatch(&self, root: &Path, launch: &Launch) -> Result<()> {
+        Ok(match launch {
+            Launch::Open(target) => self.platform.open(target),
+            Launch::Folder(folder) => self.platform.open_folder(folder),
+            Launch::Terminal => self.platform.open_terminal(root),
+            Launch::Start(command) => self.platform.start(command),
+        }?)
+    }
+}
+
+fn find_resource(resources: &[Resource], id: i64) -> Result<&Resource> {
+    resources
+        .iter()
+        .find(|resource| resource.id == id)
+        .ok_or(AppError::Invalid("This resource no longer exists."))
+}
+
+async fn clear_empty_defaults(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE profiles SET is_default = 0
+         WHERE is_default = 1 AND id NOT IN (SELECT profile_id FROM actions)",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Checks one action without opening anything. A blocked action comes back without a launch.
+fn check(root: &Path, action: &Action) -> (LaunchItem, Option<Launch>) {
+    let mut item = LaunchItem {
+        action_id: action.id,
+        name: action.item.name.clone(),
+        kind: action.item.kind,
+        target: action.item.target.clone(),
+        state: State::Blocked,
+        message: None,
+        command: None,
+    };
+    match resolve(root, &action.item) {
+        Err(error) => item.message = Some(error.to_string()),
+        Ok(Launch::Start(command))
+            if action.item.kind == Kind::Command
+                && action.approved.as_deref() != Some(&fingerprint(&command)) =>
+        {
+            item.message = Some("Review this command before it runs.".into());
+            item.command = Some(command);
+        }
+        Ok(launch) => {
+            item.state = State::Ready;
+            return (item, Some(launch));
+        }
+    }
+    (item, None)
+}
+
+/// Any change to the program, its arguments or its folder gives different text.
+fn fingerprint(command: &Command) -> String {
+    serde_json::to_string(command).expect("strings always serialize")
+}
+
+/// Finds what the item points at, starting from the project folder, and checks that it can open.
+fn resolve(root: &Path, item: &Item) -> Result<Launch> {
+    match item.kind {
+        Kind::Link => Ok(Launch::Open(web_link(&item.target)?)),
+        Kind::Terminal => Ok(Launch::Terminal),
+        Kind::App => start(program(root, &item.target)?, Vec::new()),
+        Kind::Command => {
+            let folder = locate(root, &item.folder);
+            check_folder(&folder)?;
+            Ok(Launch::Start(Command {
+                program: program(root, &item.target)?,
+                args: item.args.0.clone(),
+                folder: path_text(folder)?,
+            }))
+        }
+        Kind::File => {
+            let file = locate(root, &item.target);
+            if !file.is_file() {
+                return Err(AppError::TargetMissing(file.display().to_string()));
+            }
+            match &item.app {
+                Some(app) => start(program(root, app)?, vec![path_text(file)?]),
+                None if has_extension(&file, RUNNABLE) => Err(AppError::Invalid(
+                    "Windows would run this file instead of showing it. Choose an app to open it with.",
+                )),
+                None => Ok(Launch::Open(path_text(file)?)),
+            }
+        }
+        Kind::Folder => {
+            let folder = locate(root, &item.target);
+            check_folder(&folder)?;
+            match &item.app {
+                Some(app) => start(program(root, app)?, vec![path_text(folder)?]),
+                None => Ok(Launch::Folder(folder)),
+            }
+        }
+    }
+}
+
+/// An app starts in its own folder, as it would from its shortcut.
+fn start(program: String, args: Vec<String>) -> Result<Launch> {
+    let folder = Path::new(&program).parent().unwrap_or(Path::new(""));
+    let folder = path_text(folder.to_owned())?;
+    Ok(Launch::Start(Command {
+        program,
+        args,
+        folder,
+    }))
+}
+
+/// Joining an absolute path replaces the root, so both stored forms go through here.
+fn locate(root: &Path, stored: &str) -> PathBuf {
+    root.join(stored).components().collect()
+}
+
+/// Files that Windows executes when they are "opened".
+const RUNNABLE: &[&str] = &[
+    "exe", "com", "bat", "cmd", "scr", "pif", "msi", "msp", "ps1", "vbs", "vbe", "js", "jse",
+    "wsf", "wsh", "hta", "cpl", "msc", "reg", "lnk", "url", "jar",
+];
+
+/// These run whatever text they are given, which would make an approval meaningless.
+const INTERPRETERS: &[&str] = &[
+    "cmd",
+    "powershell",
+    "powershell_ise",
+    "pwsh",
+    "wscript",
+    "cscript",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "bash",
+    "sh",
+    "wsl",
+    "wt",
+];
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|found| extensions.iter().any(|e| found.eq_ignore_ascii_case(e)))
+}
+
+fn program(root: &Path, stored: &str) -> Result<String> {
+    let program = locate(root, stored);
+    // Apps from the Microsoft Store are links that only Windows can follow, so don't follow them.
+    if !fs::symlink_metadata(&program).is_ok_and(|found| !found.is_dir()) {
+        return Err(AppError::TargetMissing(program.display().to_string()));
+    }
+    if !has_extension(&program, &["exe"]) {
+        return Err(AppError::Invalid("Choose a program that ends in .exe."));
+    }
+    if program.file_stem().is_some_and(|stem| {
+        INTERPRETERS
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name))
+    }) {
+        return Err(AppError::Invalid(
+            "UnFold doesn't run command shells. Choose the program itself, or use a Terminal action.",
+        ));
+    }
+    path_text(program)
+}
+
+fn web_link(text: &str) -> Result<String> {
+    let link = Url::parse(text.trim())
+        .ok()
+        .filter(|link| matches!(link.scheme(), "http" | "https"))
+        .ok_or(AppError::Invalid(
+            "Enter a web address that starts with http:// or https://.",
+        ))?;
+    if !link.username().is_empty() || link.password().is_some() {
+        return Err(AppError::Invalid(
+            "Remove the user name and password from this address.",
+        ));
+    }
+    Ok(link.into())
+}
+
+/// Cleans up what the user entered and checks it, unless it still says what was saved before.
+/// That exception lets someone rename an item while its drive is disconnected.
+fn checked(root: &Path, mut item: Item, previous: Option<&Item>) -> Result<Item> {
+    item.name = item.name.trim().into();
+    if item.name.is_empty() {
+        return Err(AppError::Invalid("Enter a name."));
+    }
+    match item.kind {
+        Kind::Link => item.target = web_link(&item.target)?,
+        Kind::Terminal => item.target.clear(),
+        _ => item.target = stored(root, &item.target)?,
+    }
+    item.app = match item.app {
+        Some(app) if matches!(item.kind, Kind::File | Kind::Folder) => Some(stored(root, &app)?),
+        _ => None,
+    };
+    if item.kind == Kind::Command {
+        item.folder = stored(root, &item.folder)?;
+        item.args.0.retain(|arg| !arg.trim().is_empty());
+    } else {
+        item.folder.clear();
+        item.args.0.clear();
+    }
+    let renamed = previous.map(|old| Item {
+        name: item.name.clone(),
+        ..old.clone()
+    });
+    if renamed.as_ref() != Some(&item) {
+        resolve(root, &item)?;
+    }
+    Ok(item)
+}
+
+/// The form a path is saved in: relative inside the project, absolute outside.
+fn stored(root: &Path, input: &str) -> Result<String> {
+    if input.trim().is_empty() {
+        return Err(AppError::Invalid("Choose what to open."));
+    }
+    let path = path::absolute(root.join(input.trim()))?;
+    path_text(relative_to(root, &path).unwrap_or(path))
+}
+
+/// Like `strip_prefix`, but ignores case as Windows does. The root itself becomes `.`.
+fn relative_to(root: &Path, path: &Path) -> Option<PathBuf> {
+    let lowercase = |part: path::Component| part.as_os_str().to_string_lossy().to_lowercase();
+    let mut rest = path.components();
+    for part in root.components() {
+        if lowercase(rest.next()?) != lowercase(part) {
+            return None;
+        }
+    }
+    let rest = rest.as_path();
+    Some(if rest.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        rest.into()
+    })
+}
+
+fn follows_project(item: &Item) -> bool {
+    let relative = |path: &str| Path::new(path).is_relative();
+    match item.kind {
+        Kind::Link | Kind::Terminal => false,
+        Kind::Command => relative(&item.target) || relative(&item.folder),
+        _ => relative(&item.target) || item.app.as_deref().is_some_and(relative),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::tests::{FakePlatform, folder, new_project, open};
+    use tempfile::TempDir;
+
+    /// A project in `root` with a few files. The "programs" are empty and never run.
+    struct Bench {
+        dir: TempDir,
+        root: PathBuf,
+        platform: FakePlatform,
+        library: Library,
+        project: i64,
+    }
+
+    impl Bench {
+        async fn new() -> Self {
+            let dir = TempDir::new().unwrap();
+            let root = folder(&dir, "Été à Paris");
+            for name in ["notes.pdf", "site.exe"] {
+                fs::write(root.join(name), "").unwrap();
+            }
+            for name in ["editor.exe", "broken.exe", "cmd.exe", "run.bat"] {
+                fs::write(dir.path().join(name), "").unwrap();
+            }
+            let platform = FakePlatform::default();
+            let library = open(&dir, &platform).await;
+            let project = library.create_project(new_project(&root), "").await;
+            let project = project.unwrap();
+            Bench {
+                dir,
+                root,
+                platform,
+                library,
+                project,
+            }
+        }
+
+        fn outside(&self, name: &str) -> String {
+            path_text(self.dir.path().join(name)).unwrap()
+        }
+
+        /// Saves a profile and returns it as stored.
+        async fn profile(&self, id: Option<i64>, name: &str, actions: Vec<ActionForm>) -> Profile {
+            let form = ProfileForm {
+                name: name.into(),
+                // Like the editor, saving the same profile again keeps it the default.
+                is_default: id.is_some(),
+                actions,
+            };
+            self.library
+                .save_profile(self.project, id, form)
+                .await
+                .unwrap();
+            let profiles = self.library.setup(self.project).await.unwrap().profiles;
+            profiles.into_iter().find(|p| p.name == name).unwrap()
+        }
+
+        async fn resume(&self, profile: Option<i64>, run_available: bool) -> Vec<LaunchItem> {
+            self.library
+                .resume(self.project, profile, run_available)
+                .await
+                .unwrap()
+        }
+
+        /// What was requested since the last call, without the temporary folder.
+        fn requests(&self) -> Vec<String> {
+            let mut calls = self.platform.calls_mut();
+            calls
+                .drain(..)
+                .map(|(kind, target)| {
+                    let target = target.display().to_string();
+                    let start = format!("{}\\", self.dir.path().display());
+                    format!("{kind} {}", target.replace(&start, ""))
+                })
+                .collect()
+        }
+    }
+
+    fn item(kind: Kind, target: &str) -> Item {
+        Item {
+            name: format!("{kind:?} {target}"),
+            kind,
+            target: target.into(),
+            app: None,
+            args: Json(Vec::new()),
+            folder: ".".into(),
+        }
+    }
+
+    fn action(kind: Kind, target: &str) -> ActionForm {
+        ActionForm {
+            id: None,
+            resource_id: None,
+            item: item(kind, target),
+        }
+    }
+
+    /// The editor sends saved actions back like this.
+    fn edit(action: Action) -> ActionForm {
+        ActionForm {
+            id: Some(action.id),
+            resource_id: action.resource_id,
+            item: action.item,
+        }
+    }
+
+    fn states(items: &[LaunchItem]) -> Vec<State> {
+        items.iter().map(|item| item.state).collect()
+    }
+
+    #[tokio::test]
+    async fn a05_a_one_time_profile_leaves_the_default_alone() {
+        let bench = Bench::new().await;
+        let link = |port| action(Kind::Link, &format!("http://localhost:{port}"));
+        let development = bench.profile(None, "Development", vec![link(3000)]).await;
+        let testing = bench.profile(None, "Testing", vec![link(4000)]).await;
+        assert!(development.is_default && !testing.is_default);
+
+        bench.resume(Some(testing.id), false).await;
+        assert_eq!(bench.requests(), ["open http://localhost:4000/"]);
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), ["open http://localhost:3000/"]);
+
+        // Names are unique in a project, whatever their case.
+        let form = ProfileForm {
+            name: " testing ".into(),
+            is_default: false,
+            actions: Vec::new(),
+        };
+        let result = bench.library.save_profile(bench.project, None, form).await;
+        assert!(matches!(result, Err(AppError::Invalid(_))));
+
+        // Without the default, Resume falls back to the folder until another is chosen.
+        let (library, project) = (&bench.library, bench.project);
+        library
+            .delete_profile(project, development.id)
+            .await
+            .unwrap();
+        assert!(bench.resume(None, false).await.is_empty());
+        assert_eq!(bench.requests(), ["folder Été à Paris"]);
+        let actions = testing.actions.into_iter().map(edit).collect();
+        bench.profile(Some(testing.id), "Testing", actions).await;
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), ["open http://localhost:4000/"]);
+    }
+
+    #[tokio::test]
+    async fn a06_relinking_moves_project_targets_only() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let notes = path_text(bench.root.join("notes.pdf")).unwrap();
+        // Windows ignores case, so this is still inside the project.
+        let root = path_text(bench.root.clone()).unwrap().to_uppercase();
+        let mut in_editor = action(Kind::Folder, &root);
+        in_editor.item.app = Some(bench.outside("editor.exe"));
+        let actions = vec![action(Kind::File, &notes), in_editor];
+        let saved = bench.profile(None, "Development", actions).await;
+        assert_eq!(saved.actions[0].item.target, "notes.pdf");
+        assert_eq!(saved.actions[1].item.target, ".");
+
+        let moved = bench.dir.path().join("moved");
+        fs::rename(&bench.root, &moved).unwrap();
+        let blocked = library.resume(project, None, true).await;
+        assert!(matches!(blocked, Err(AppError::FolderMissing(_))));
+        assert!(bench.requests().is_empty());
+
+        let preview = library.preview_relink(project, moved.to_str().unwrap());
+        let preview = preview.await.unwrap();
+        assert_eq!(preview.len(), 2);
+        assert!(preview.iter().all(|found| found.problem.is_none()));
+        fs::remove_file(moved.join("notes.pdf")).unwrap();
+        let preview = library.preview_relink(project, moved.to_str().unwrap());
+        assert!(preview.await.unwrap()[0].problem.is_some());
+        fs::write(moved.join("notes.pdf"), "").unwrap();
+
+        library
+            .update_project(project, new_project(&moved))
+            .await
+            .unwrap();
+        bench.resume(None, false).await;
+        let editor = "start editor.exe|moved";
+        assert_eq!(bench.requests(), [r"open moved\notes.pdf", editor]);
+    }
+
+    #[tokio::test]
+    async fn a07_available_actions_run_and_a_repair_retries_only_itself() {
+        let bench = Bench::new().await;
+        let editor = bench.outside("editor.exe");
+        let actions = vec![
+            action(Kind::App, &editor),
+            action(Kind::File, "notes.pdf"),
+            action(Kind::Link, "https://example.com"),
+        ];
+        let saved = bench.profile(None, "Analysis", actions).await;
+        fs::remove_file(&editor).unwrap();
+
+        use State::*;
+        let review = bench.resume(None, false).await;
+        assert_eq!(states(&review), [Blocked, Ready, Ready]);
+        assert!(bench.requests().is_empty());
+
+        let results = bench.resume(None, true).await;
+        assert_eq!(states(&results), [Skipped, Requested, Requested]);
+        let expected = [r"open Été à Paris\notes.pdf", "open https://example.com/"];
+        assert_eq!(bench.requests(), expected);
+
+        // Pointing the same action at another app keeps its ID, so it can be retried.
+        let missing = saved.actions[0].id;
+        let mut actions: Vec<_> = saved.actions.into_iter().map(edit).collect();
+        actions[0].item.target = "site.exe".into();
+        bench.profile(Some(saved.id), "Analysis", actions).await;
+        let retry = bench.library.run_actions(bench.project, vec![missing]);
+        assert_eq!(states(&retry.await.unwrap()), [Requested]);
+        assert_eq!(bench.requests(), [r"start Été à Paris\site.exe"]);
+    }
+
+    #[tokio::test]
+    async fn a08_a_failed_app_does_not_stop_the_others() {
+        let bench = Bench::new().await;
+        let actions = vec![
+            action(Kind::App, &bench.outside("broken.exe")),
+            action(Kind::Terminal, ""),
+        ];
+        bench.profile(None, "Development", actions).await;
+        let results = bench.resume(None, false).await;
+        assert_eq!(states(&results), [State::Failed, State::Requested]);
+        assert!(results[0].message.as_ref().unwrap().contains("damaged"));
+        assert_eq!(
+            bench.requests(),
+            ["start broken.exe", "terminal Été à Paris"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a09_a_changed_command_needs_a_new_approval() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let mut serve = action(Kind::Command, "site.exe");
+        serve.item.args.0 = vec!["--port".into(), "30 & del *".into()];
+        let saved = bench.profile(None, "Development", vec![serve]).await;
+        let id = saved.actions[0].id;
+
+        let review = bench.resume(None, false).await.remove(0);
+        let command = review.command.unwrap();
+        assert_eq!(Path::new(&command.program), bench.root.join("site.exe"));
+        assert_eq!(Path::new(&command.folder), bench.root);
+        library
+            .approve_command(project, id, command.clone())
+            .await
+            .unwrap();
+        bench.resume(None, false).await;
+        // The argument stays one argument, whatever characters it holds.
+        let request = r"start Été à Paris\site.exe|--port|30 & del *";
+        assert_eq!(bench.requests(), [request]);
+
+        // Saving the profile without touching the command keeps the approval.
+        let actions: Vec<_> = saved.actions.into_iter().map(edit).collect();
+        let saved = bench.profile(Some(saved.id), "Development", actions).await;
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), [request]);
+
+        let mut actions: Vec<_> = saved.actions.into_iter().map(edit).collect();
+        actions[0].item.args.0[1] = "4000".into();
+        bench.profile(Some(saved.id), "Development", actions).await;
+        for run_available in [false, true] {
+            let items = bench.resume(None, run_available).await;
+            assert!(items[0].command.is_some());
+        }
+        library.run_actions(project, vec![id]).await.unwrap();
+        // Approving the old text doesn't approve the new one.
+        assert!(library.approve_command(project, id, command).await.is_err());
+        assert!(bench.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsafe_or_missing_targets_are_rejected() {
+        let bench = Bench::new().await;
+        for (kind, target) in [
+            (Kind::Link, "javascript:alert(1)"),
+            (Kind::Link, "file:///C:/Windows/notepad.exe"),
+            (Kind::Link, "localhost:3000"),
+            (Kind::Link, "https://me:secret@example.com"),
+            (Kind::File, &bench.outside("run.bat")),
+            (Kind::File, "site.exe"),
+            (Kind::File, "missing.pdf"),
+            (Kind::File, ""),
+            (Kind::Folder, "notes.pdf"),
+            (Kind::App, "notes.pdf"),
+            (Kind::App, &bench.outside("cmd.exe")),
+            (Kind::Command, &bench.outside("CMD.EXE")),
+            (Kind::Command, &bench.outside("run.bat")),
+        ] {
+            let form = ProfileForm {
+                name: "Bad".into(),
+                is_default: false,
+                actions: vec![action(kind, target)],
+            };
+            let result = bench.library.save_profile(bench.project, None, form).await;
+            assert!(result.is_err(), "{kind:?} {target} was accepted");
+        }
+        let setup = bench.library.setup(bench.project).await.unwrap();
+        assert!(setup.profiles.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_a_used_resource_needs_a_decision() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        for target in ["https://example.com/a", "https://example.com/b"] {
+            library
+                .save_resource(project, None, item(Kind::Link, target))
+                .await
+                .unwrap();
+        }
+        let resources = library.setup(project).await.unwrap().resources;
+        let [a, b] = [resources[0].id, resources[1].id];
+        let mut uses_a = action(Kind::Link, "");
+        uses_a.resource_id = Some(a);
+        bench.profile(None, "Reading", vec![uses_a]).await;
+
+        // A renamed resource is the same resource.
+        let mut renamed = item(Kind::Link, "https://example.com/a");
+        renamed.name = "Course page".into();
+        library
+            .save_resource(project, Some(a), renamed)
+            .await
+            .unwrap();
+        assert_eq!(bench.resume(None, false).await[0].name, "Course page");
+        assert_eq!(bench.requests(), ["open https://example.com/a"]);
+
+        let undecided = library.remove_resource(project, a, None, false).await;
+        assert!(matches!(undecided, Err(AppError::Invalid(_))));
+        library
+            .remove_resource(project, a, Some(b), false)
+            .await
+            .unwrap();
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), ["open https://example.com/b"]);
+
+        // The profile is left empty: it stays, but it's no longer the default.
+        library
+            .remove_resource(project, b, None, true)
+            .await
+            .unwrap();
+        let profile = library.setup(project).await.unwrap().profiles.remove(0);
+        assert!(profile.actions.is_empty() && !profile.is_default);
+        assert!(
+            library
+                .resume(project, Some(profile.id), true)
+                .await
+                .is_err()
+        );
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), ["folder Été à Paris"]);
+    }
+
+    #[tokio::test]
+    async fn an_archived_project_launches_nothing_and_removal_clears_its_setup() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let link = item(Kind::Link, "https://example.com");
+        library.save_resource(project, None, link).await.unwrap();
+        let resource = library.setup(project).await.unwrap().resources[0].id;
+        let mut uses_link = action(Kind::Link, "");
+        uses_link.resource_id = Some(resource);
+        let saved = bench.profile(None, "Reading", vec![uses_link]).await;
+
+        library.set_archived(project, true).await.unwrap();
+        let actions = vec![saved.actions[0].id];
+        assert!(library.resume(project, None, true).await.is_err());
+        assert!(library.run_actions(project, actions).await.is_err());
+        assert!(library.open_resource(project, resource).await.is_err());
+        assert!(bench.requests().is_empty());
+        assert_eq!(library.setup(project).await.unwrap().profiles.len(), 1);
+
+        library.remove_project(project).await.unwrap();
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM resources) + (SELECT count(*) FROM profiles)
+                  + (SELECT count(*) FROM actions)",
+        )
+        .fetch_one(&library.db)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+    }
+}

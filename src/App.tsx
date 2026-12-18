@@ -1,8 +1,9 @@
 import { Archive, Folder, Menu, Plus, Search, Star, Tags, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Category, type Draft, type Project, api, toAppError } from "./api";
+import { type Category, type Draft, type LaunchItem, type Project, api, toAppError } from "./api";
 import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
+import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
 import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
 import type { ProjectActions } from "./ProjectTools";
@@ -23,12 +24,16 @@ const navigation = [
   { view: "archive", label: "Archive", Icon: Archive },
 ] as const;
 
+/** What the last Resume did, or why it stopped. */
+export type Launch = { profileId: number | null; items: LaunchItem[] };
+
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [failure, setFailure] = useState<{ message: string; retry: () => void; moved?: Project } | null>(null);
+  const [launch, setLaunch] = useState<Launch | null>(null);
   const [resuming, setResuming] = useState(false);
   const [query, setQuery] = useState<Query>({ view: "library", ...noFilters, sort: "recent" });
   const [layout, setLayout] = useState<"grid" | "list">(localStorage.layout === "list" ? "list" : "grid");
@@ -129,6 +134,7 @@ export function App() {
     if (openId === null) leftLibraryAt.current = { projectId, scroll: document.documentElement.scrollTop };
     setFailure(null);
     setDialog(null);
+    setLaunch(null);
     setOpenId(projectId);
   }
 
@@ -151,22 +157,42 @@ export function App() {
     run(refresh);
   }
 
-  async function resume(projectId: number) {
+  /** One launch at a time. The pause absorbs a double-click, even on the button that replaces this one. */
+  async function launching(projectId: number, start: () => Promise<Launch>) {
     if (resuming) return;
     setResuming(true);
-    openProject(projectId);
-    // Resume also sits under the pointer in the workspace: the pause absorbs a double-click.
     const pause = new Promise((done) => setTimeout(done, 500));
-    await saveThenReload(() => api.resumeProject(projectId), "", projectId);
+    await run(async () => {
+      const launch = await start();
+      setLaunch(launch.items.length ? launch : null);
+      if (launch.items.length && !isReview(launch.items)) setToast({ text: launchSummary(launch.items) });
+      // On its own, so its Retry can't open everything again.
+      run(reload);
+    }, projectId);
     await pause;
     setResuming(false);
+  }
+
+  function resume(projectId: number, profileId: number | null = null, runAvailable = false) {
+    if (resuming) return;
+    openProject(projectId);
+    launching(projectId, async () => ({
+      profileId,
+      items: await api.resumeProject(projectId, profileId, runAvailable),
+    }));
+  }
+
+  /** Runs only these actions, and leaves the other results as they are. */
+  async function runAgain(projectId: number, { profileId, items }: Launch, actionIds: number[]): Promise<Launch> {
+    const again = await api.runActions(projectId, actionIds);
+    return { profileId, items: items.map((item) => again.find((a) => a.actionId === item.actionId) ?? item) };
   }
 
   const project = projects?.find((p) => p.id === openId);
 
   const actions: ProjectActions = {
     onOpen: ({ id }) => openProject(id),
-    onResume: ({ id }) => resume(id),
+    onResume: ({ id }, profileId) => resume(id, profileId),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
     onArchive: ({ id, archived }) =>
@@ -281,6 +307,19 @@ export function App() {
             resuming={resuming}
             actions={actions}
             run={run}
+            launch={launch}
+            onRunAvailable={() => resume(project.id, launch!.profileId, true)}
+            onRun={(actionIds) => launching(project.id, () => runAgain(project.id, launch!, actionIds))}
+            onApprove={({ actionId, command }) =>
+              launching(project.id, async () => {
+                await api.approveCommand(project.id, actionId, command!);
+                const { profileId, items } = launch!;
+                if (!isReview(items)) return runAgain(project.id, launch!, [actionId]);
+                return { profileId, items: await api.resumeProject(project.id, profileId, false) };
+              })
+            }
+            onCloseLaunch={() => setLaunch(null)}
+            notify={(text) => setToast({ text })}
             onCopyPath={() =>
               run(async () => {
                 await navigator.clipboard.writeText(project.rootPath);
