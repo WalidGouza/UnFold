@@ -56,6 +56,13 @@ export function Workspace(props: Props) {
   const loadSetup = () => run(async () => setSetup(await api.getSetup(project.id)), project.id);
   useEffect(() => void loadSetup(), [project.id, project.rootPath, project.lastActivityAt]);
 
+  // Saving the first profile removes the button that opened its dialog: focus moves to the gear.
+  useEffect(() => {
+    if (document.activeElement !== document.body) return;
+    const gear = document.querySelector<HTMLElement>('[aria-label="Manage launch profiles"]');
+    (gear ?? heading.current!).focus({ preventScroll: true });
+  }, [setup]);
+
   // Once something was launched, Resume goes back to the default.
   useEffect(() => {
     if (launch && !isReview(launch.items)) setChosenId(undefined);

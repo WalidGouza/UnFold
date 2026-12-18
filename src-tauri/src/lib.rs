@@ -2,12 +2,17 @@ mod error;
 mod launch;
 mod library;
 mod platform;
+mod settings;
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use error::Result;
 use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Project, ProjectForm, Status};
+use settings::{BackupSummary, Settings};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
 
@@ -185,6 +190,53 @@ async fn preview_relink(
 
 /// Shows the native folder chooser. `None` means the user cancelled.
 #[tauri::command]
+async fn get_settings(library: State<'_, Library>) -> Result<Settings> {
+    library.settings().await
+}
+
+#[tauri::command]
+async fn save_settings(library: State<'_, Library>, settings: Settings) -> Result<()> {
+    library.save_settings(settings).await
+}
+
+#[tauri::command]
+async fn preview_backup(library: State<'_, Library>, file: String) -> Result<BackupSummary> {
+    library.restore_backup(Path::new(&file), false).await
+}
+
+#[tauri::command]
+async fn restore_backup(library: State<'_, Library>, file: String) -> Result<BackupSummary> {
+    library.restore_backup(Path::new(&file), true).await
+}
+
+/// Asks where to save, then writes the backup there. Gives back the file, or nothing if cancelled.
+#[tauri::command]
+async fn export_backup(
+    library: State<'_, Library>,
+    window: WebviewWindow,
+) -> Result<Option<String>> {
+    let name = format!("UnFold backup {}.json", library.today().await?);
+    let Some(file) = chooser(&window, None)
+        .add_filter("UnFold backup", &["json"])
+        .set_file_name(name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    library.export_backup(Path::new(&file)).await?;
+    Ok(Some(file))
+}
+
+#[tauri::command]
+async fn pick_backup(window: WebviewWindow) -> Option<String> {
+    let file = chooser(&window, None)
+        .add_filter("UnFold backup", &["json"])
+        .blocking_pick_file()?;
+    Some(file.to_string())
+}
+
+#[tauri::command]
 async fn pick_folder(window: WebviewWindow, start: Option<String>) -> Option<String> {
     let folder = chooser(&window, start).blocking_pick_folder()?;
     Some(folder.to_string())
@@ -274,7 +326,13 @@ pub fn run() {
             preview_relink,
             pick_folder,
             pick_file,
-            pick_program
+            pick_program,
+            get_settings,
+            save_settings,
+            export_backup,
+            pick_backup,
+            preview_backup,
+            restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("UnFold failed to start");
