@@ -1,13 +1,28 @@
-import { Download, LayoutGrid, Sparkles, Terminal, Upload } from "lucide-react";
+import { Download, LayoutGrid, Monitor, Moon, Sparkles, Sun, SunMoon, Terminal, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type BackupSummary, type Settings, api } from "./api";
+import { Landscape } from "./Cover";
 import { FormDialog } from "./Dialog";
 
 const themes = [
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-  { value: "system", label: "System" },
+  { value: "system", label: "System", Icon: Monitor },
+  { value: "light", label: "Light", Icon: Sun },
+  { value: "dark", label: "Dark", Icon: Moon },
 ] as const;
+
+const lightings = [
+  { value: "theme", label: "Theme", hint: "Sunlight in light mode and moonlight in dark mode." },
+  {
+    value: "localTime",
+    label: "Local time",
+    hint: "Morning starts at 06:00, day at 10:00, evening at 17:00 and night at 20:00 on your clock.",
+  },
+  ...(["morning", "day", "evening", "night"] as const).map((value) => ({
+    value,
+    label: value[0].toUpperCase() + value.slice(1),
+    hint: "This lighting stays the same when the app theme changes.",
+  })),
+];
 
 const terminals = [
   { value: "windowsTerminal", label: "Windows Terminal" },
@@ -53,22 +68,41 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
       <section aria-labelledby="appearance">
         <h2 id="appearance">Appearance</h2>
         <p>Choose how UnFold looks on this computer.</p>
-        <div className="themes" role="radiogroup" aria-label="Theme">
-          {themes.map(({ value, label }) => (
-            <label key={value} className="theme">
-              <span className={`preview ${value}`} aria-hidden />
-              <span className="choice">
-                <input
-                  type="radio"
-                  name="theme"
-                  checked={settings.theme === value}
-                  onChange={() => change({ theme: value })}
-                />
-                {label}
-              </span>
+        <div className="preview">
+          <Landscape cover={0} />
+        </div>
+        <div className="choices" role="radiogroup" aria-label="Theme">
+          {themes.map(({ value, label, Icon }) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name="theme"
+                className="sr-only"
+                checked={settings.theme === value}
+                onChange={() => change({ theme: value })}
+              />
+              <Icon aria-hidden />
+              {label}
             </label>
           ))}
         </div>
+        <label className="setting">
+          <SunMoon aria-hidden />
+          <span>
+            <b>Banner lighting</b>
+            <small>{lightings.find(({ value }) => value === settings.lighting)!.hint}</small>
+          </span>
+          <select
+            value={settings.lighting}
+            onChange={(e) => change({ lighting: e.target.value as Settings["lighting"] })}
+          >
+            {lightings.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="setting">
           <Sparkles aria-hidden />
           <span>

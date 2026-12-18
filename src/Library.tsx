@@ -1,6 +1,6 @@
-import { FolderOpen, LayoutGrid, List, Plus } from "lucide-react";
+import { LayoutGrid, List, Plus } from "lucide-react";
 import { type Project, type Status, statuses } from "./api";
-import { Cover } from "./Cover";
+import { FolderBadge } from "./Cover";
 import { Hero } from "./Hero";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { StatusBadge, Time, statusLabel } from "./ui";
@@ -67,7 +67,7 @@ export function Library(props: Props) {
       <h1 tabIndex={-1}>{views[query.view].title}</h1>
 
       {latest && (
-        <Hero project={latest} eyebrow="CONTINUE" title={<h2>{latest.name}</h2>}>
+        <Hero project={latest} eyebrow="Continue" title={<h2>{latest.name}</h2>}>
           <ResumeButton project={latest} actions={actions} resuming={resuming} />
           <button onClick={() => actions.onOpen(latest)}>View workspace</button>
         </Hero>
@@ -138,8 +138,8 @@ export function Library(props: Props) {
       )}
 
       <div className={layout}>
-        {found.map((project) => (
-          <ProjectCard key={project.id} project={project} resuming={resuming} actions={actions} />
+        {found.map((project, index) => (
+          <ProjectCard key={project.id} index={index} project={project} resuming={resuming} actions={actions} />
         ))}
       </div>
     </div>
@@ -147,35 +147,27 @@ export function Library(props: Props) {
 }
 
 /** The same markup serves the grid and the list; CSS lays it out. */
-function ProjectCard(props: { project: Project; resuming: boolean; actions: ProjectActions }) {
-  const { project, resuming, actions } = props;
+function ProjectCard(props: { project: Project; index: number; resuming: boolean; actions: ProjectActions }) {
+  const { project, index, resuming, actions } = props;
   return (
-    <article>
+    // The first cards arrive one after another.
+    <article style={{ animationDelay: `${Math.min(index, 6) * 32}ms` }}>
       <button id={`project-${project.id}`} className="card" title="Open workspace" onClick={() => actions.onOpen(project)}>
-        <Cover index={project.cover} />
+        <FolderBadge cover={project.cover} />
         <b>{project.name}</b> <span className="snippet">{project.nextStep || project.progress || "No checkpoint yet"}</span>{" "}
         <small>
-          {project.categoryName ?? "Uncategorized"} · <Time at={project.lastActivityAt} />
+          <span className="sr-only">{project.categoryName ?? "Uncategorized"}, </span>
+          <Time at={project.lastActivityAt} relative />
         </small>{" "}
         <StatusBadge status={project.status} />
       </button>
-      {!project.archived && (
-        <button
-          className="shortcut"
-          title="Open folder"
-          aria-label={`Open folder of ${project.name}`}
-          onClick={() => actions.onOpenFolder(project)}
-        >
-          <FolderOpen />
-        </button>
-      )}
       <div className="line">
         {project.archived ? (
           <button onClick={() => actions.onArchive(project)}>Restore</button>
         ) : (
           <ResumeButton project={project} actions={actions} resuming={resuming} label={`Resume ${project.name}`} />
         )}
-        <ProjectTools project={project} actions={actions} />
+        <ProjectTools project={project} actions={actions} menu />
       </div>
     </article>
   );

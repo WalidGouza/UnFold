@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Project } from "./api";
-import { Cover } from "./Cover";
+import { Landscape } from "./Cover";
 import { StatusBadge, Time } from "./ui";
 
 type Props = { project: Project; eyebrow: string; title: ReactNode; children: ReactNode };
@@ -9,9 +9,9 @@ type Props = { project: Project; eyebrow: string; title: ReactNode; children: Re
 export function Hero({ project, eyebrow, title, children }: Props) {
   return (
     <section className="hero" aria-label={project.name}>
-      <Cover index={project.cover} hero />
+      <Landscape cover={project.cover} />
       <small>
-        {eyebrow} · <Time at={project.lastActivityAt} />
+        {eyebrow} · <Time at={project.lastActivityAt} relative />
       </small>
       <div className="flex">
         {title}

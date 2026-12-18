@@ -23,7 +23,7 @@ Coming back to a project after two weeks usually starts with the same questions:
 - **Opens what you need.** A launch profile opens your folders, files, apps, links and terminal in order when you press Resume. UnFold checks everything first, tells you what's missing, and can retry one failed action without reopening the rest.
 - **Asks before it runs a command.** You see the exact program, arguments and folder, and approve them again whenever they change.
 - **Stays on your computer.** There is no account, cloud or tracking. Everything is in a local SQLite file, and you can export it as a backup and restore it. A restore never opens anything: restored profiles wait for your review.
-- **Fits your setup.** Light, dark or system theme, reduced motion, and the terminal you prefer.
+- **Fits your setup.** Light, dark or system theme, banner lighting that can follow your clock, reduced motion, and the terminal you prefer.
 
 ![The Storefront workspace, showing its next step, checkpoints, launch profiles and resources](images/workspace.png)
 

@@ -15,9 +15,22 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub enum Theme {
     Light,
-    #[default]
     Dark,
+    #[default]
     System,
+}
+
+/// The banner's time of day. `Theme` is day in light mode and night in dark mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Lighting {
+    #[default]
+    Theme,
+    LocalTime,
+    Morning,
+    Day,
+    Evening,
+    Night,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -43,6 +56,7 @@ pub enum Layout {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: Theme,
+    pub lighting: Lighting,
     pub reduce_motion: bool,
     pub terminal: Terminal,
     pub layout: Layout,
@@ -279,6 +293,7 @@ mod tests {
             .unwrap();
         let settings = Settings {
             theme: Theme::Light,
+            lighting: Lighting::LocalTime,
             ..Settings::default()
         };
         library.save_settings(settings.clone()).await.unwrap();
