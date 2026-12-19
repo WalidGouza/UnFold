@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type Category,
   type Draft,
+  type Hit,
   type LaunchItem,
   type Project,
   type Settings,
@@ -15,6 +16,7 @@ import { coverCount } from "./Cover";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
 import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
+import { QuickSwitch } from "./QuickSwitch";
 import { SettingsPage } from "./Settings";
 import type { ProjectActions } from "./ProjectTools";
 import logo from "./logo.svg";
@@ -53,6 +55,9 @@ export function App() {
   const [query, setQuery] = useState<Query>({ view: "library", ...noFilters, sort: "recent" });
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [switcher, setSwitcher] = useState(false);
+  /** The checkpoint, resource or profile a Quick Switch result points to. */
+  const [target, setTarget] = useState<{ kind: Hit["kind"]; id: number | null } | null>(null);
 
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState({ text: "" });
@@ -151,7 +156,11 @@ export function App() {
     function onKeyDown(event: KeyboardEvent) {
       // A dialog that used the key has already claimed it.
       if (dialog || event.defaultPrevented) return;
-      if (event.ctrlKey && event.key.toLowerCase() === "k") {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        // Another dialog keeps the keyboard.
+        if (!document.querySelector("dialog[open]")) setSwitcher(true);
+      } else if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         search.current!.focus();
         search.current!.select();
@@ -196,7 +205,20 @@ export function App() {
     setDialog(null);
     setLaunch(null);
     setSettingsOpen(false);
+    setTarget(null);
     setOpenId(projectId);
+  }
+
+  /** A result opens where it was found. A project removed since then says so. */
+  function openHit({ projectId, kind, sourceId }: Hit) {
+    setSwitcher(false);
+    if (!projects?.some(({ id }) => id === projectId)) {
+      setFailure({ message: "This project no longer exists.", retry: () => run(reload) });
+      run(reload);
+      return;
+    }
+    openProject(projectId);
+    setTarget({ kind, id: sourceId });
   }
 
   function showLibrary() {
@@ -401,6 +423,7 @@ export function App() {
             key={project.id}
             project={project}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
+            target={target}
             resuming={resuming}
             actions={actions}
             run={run}
@@ -450,6 +473,21 @@ export function App() {
       </main>
 
       <output className="toast">{toast.text}</output>
+
+      {switcher && (
+        <QuickSwitch
+          onOpen={openHit}
+          onResume={({ projectId }) => {
+            setSwitcher(false);
+            resume(projectId);
+          }}
+          onRestore={(hit) => {
+            openHit(hit);
+            saveThenReload(() => api.setArchived(hit.projectId, false), "Project restored");
+          }}
+          onClose={() => setSwitcher(false)}
+        />
+      )}
 
       {dialog?.kind === "project" && (
         <ProjectDialog

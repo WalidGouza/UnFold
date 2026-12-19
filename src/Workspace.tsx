@@ -33,6 +33,8 @@ type Props = {
   notify: (text: string) => void;
   onCopyPath: () => void;
   onBack: () => void;
+  /** Where a Quick Switch result was found, to show once it has loaded. */
+  target?: { kind: string; id: number | null } | null;
   /** Without a checkpoint, the draft starts from the latest values. */
   onWrapUp: (checkpoint?: Checkpoint) => void;
 };
@@ -62,6 +64,20 @@ export function Workspace(props: Props) {
     const gear = document.querySelector<HTMLElement>('[aria-label="Manage launch profiles"]');
     (gear ?? heading.current!).focus({ preventScroll: true });
   }, [setup]);
+
+  // A search result opens at its source: the checkpoint unfolds, a resource or profile takes focus.
+  const shown = useRef<object | null>(null);
+  useEffect(() => {
+    const { target } = props;
+    if (!target || target === shown.current || target.id === null) return;
+    const checkpoint = target.kind === "note" || target.kind === "nextStep";
+    const element = document.getElementById(`${checkpoint ? "checkpoint" : target.kind}-${target.id}`);
+    if (!element) return;
+    shown.current = target;
+    if (element instanceof HTMLDetailsElement) element.open = true;
+    element.scrollIntoView?.({ block: "center" });
+    (element.querySelector<HTMLElement>("summary") ?? element).focus({ preventScroll: true });
+  }, [props.target, checkpoints, setup]);
 
   // Once something was launched, Resume goes back to the default.
   useEffect(() => {
@@ -231,6 +247,7 @@ export function Workspace(props: Props) {
           {profiles.map((profile) => (
             <label key={profile.id} className={profile === selected ? "choice active" : "choice"}>
               <input
+                id={`profile-${profile.id}`}
                 type="radio"
                 name="profile"
                 disabled={project.archived || !profile.actions.length}
@@ -272,7 +289,7 @@ export function Workspace(props: Props) {
           </h2>
           {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
           {checkpoints.map((checkpoint) => (
-            <details key={checkpoint.id}>
+            <details key={checkpoint.id} id={`checkpoint-${checkpoint.id}`}>
               <summary>
                 <Time at={checkpoint.createdAt} />
               </summary>
@@ -297,7 +314,7 @@ export function Workspace(props: Props) {
           {resources.length === 0 && <p>Keep the files, folders, apps and links you need here.</p>}
           <ul className="rows">
             {resources.map((resource) => (
-              <li key={resource.id}>
+              <li key={resource.id} id={`resource-${resource.id}`} tabIndex={-1}>
                 <KindIcon kind={resource.kind} />
                 <span>
                   <b>{resource.name}</b>

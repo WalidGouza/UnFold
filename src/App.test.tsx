@@ -884,3 +884,62 @@ test("profiles can be exported and imported, and a bad file says why", async () 
   await waitFor(() => expect(calls("get_setup").length).toBe(loads + 1));
   expect(calls("resume_project")).toEqual([]);
 });
+
+test("M1: Quick Switch opens an old note by keyboard, launches nothing and keeps the library", async () => {
+  const note = {
+    projectId: 1,
+    projectName: "Storefront",
+    archived: false,
+    kind: "note",
+    sourceId: checkpoint.id,
+    text: "Set the outlier threshold to 3 before the charts",
+    at: checkpoint.createdAt,
+  };
+  commands.search = ({ text, archived }) => (text && !archived ? [note] : []);
+  render(<App />);
+  await card("Storefront");
+  await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "active");
+  const filter = screen.getByRole("button", { name: "Grid" });
+  filter.focus();
+
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  const palette = within(await screen.findByRole("dialog", { name: "Quick Switch" }));
+  await userEvent.type(palette.getByRole("combobox", { name: "Search everything" }), "outlier");
+  await palette.findByRole("option", { name: /Storefront/ });
+  expect(palette.getByText("outlier").tagName).toBe("MARK");
+
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(filter);
+
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  await userEvent.type(await screen.findByRole("combobox", { name: "Search everything" }), "outlier");
+  await screen.findByRole("option", { name: /Storefront/ });
+  await userEvent.keyboard("{Enter}");
+  await screen.findByRole("heading", { name: "Storefront", level: 1 });
+  await waitFor(() => expect(document.getElementById(`checkpoint-${checkpoint.id}`)).toHaveProperty("open", true));
+  expect([...calls("resume_project"), ...calls("open_folder"), ...calls("run_actions")]).toEqual([]);
+
+  await userEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Library" }));
+  expect(screen.getByLabelText<HTMLSelectElement>("Filter by status").value).toBe("active");
+});
+
+test("M1: archived results restore instead of resuming", async () => {
+  commands.search = ({ archived }) =>
+    archived
+      ? [{ projectId: 1, projectName: "Storefront", archived: true, kind: "project", sourceId: null, text: "Storefront", at: null }]
+      : [];
+  render(<App />);
+  await card("Storefront");
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  const palette = within(await screen.findByRole("dialog", { name: "Quick Switch" }));
+  await userEvent.type(palette.getByRole("combobox"), "store");
+  await palette.findByText("No matches.");
+  await userEvent.click(palette.getByRole("button", { name: "Archive" }));
+  await palette.findByRole("option", { name: /Storefront/ });
+  expect(palette.queryByRole("button", { name: /^Resume/ })).toBeNull();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(calls("resume_project")).toEqual([]);
+  await userEvent.click(palette.getByRole("button", { name: "Restore Storefront" }));
+  await waitFor(() => expect(calls("set_archived")).toEqual([["set_archived", { projectId: 1, archived: false }]]));
+});

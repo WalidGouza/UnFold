@@ -2,6 +2,7 @@ mod error;
 mod launch;
 mod library;
 mod platform;
+mod search;
 mod settings;
 
 use std::{
@@ -26,6 +27,15 @@ async fn list_categories(library: State<'_, Library>) -> Result<Vec<Category>> {
 #[tauri::command]
 async fn save_categories(library: State<'_, Library>, categories: Vec<CategoryEdit>) -> Result<()> {
     library.save_categories(categories).await
+}
+
+#[tauri::command]
+async fn search(
+    library: State<'_, Library>,
+    text: String,
+    archived: bool,
+) -> Result<Vec<search::Hit>> {
+    library.search(&text, archived).await
 }
 
 #[tauri::command]
@@ -379,6 +389,7 @@ pub fn run() {
             export_backup,
             pick_backup,
             preview_backup,
+            search,
             export_profile,
             import_profile,
             restore_backup

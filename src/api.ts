@@ -86,6 +86,17 @@ export const defaultSettings: Settings = {
 
 export type BackupSummary = { projects: number; checkpoints: number; resources: number; profiles: number };
 
+/** Where Quick Switch found the text. `sourceId` and `at` belong to that checkpoint, resource or profile. */
+export type Hit = {
+  projectId: number;
+  projectName: string;
+  archived: boolean;
+  kind: "project" | "nextStep" | "note" | "resource" | "profile";
+  sourceId: number | null;
+  text: string;
+  at: number | null;
+};
+
 export type AppError =
   | { kind: "duplicate"; message: string; projectId: number; projectName: string }
   | {
@@ -109,6 +120,8 @@ export function toAppError(error: unknown): AppError {
 
 export const api = {
   listCategories: () => invoke<Category[]>("list_categories"),
+  /** Reads names, next steps, notes, resources and profiles saved in UnFold. Changes nothing. */
+  search: (text: string, archived: boolean) => invoke<Hit[]>("search", { text, archived }),
   saveCategories: (categories: { id: number | null; name: string }[]) =>
     invoke<void>("save_categories", { categories }),
   listProjects: () => invoke<Project[]>("list_projects"),

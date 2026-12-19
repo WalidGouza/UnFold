@@ -156,8 +156,7 @@ function ProjectCard(props: { project: Project; index: number; resuming: boolean
         <FolderBadge cover={project.cover} />
         <b>{project.name}</b> <span className="snippet">{project.nextStep || project.progress || "No checkpoint yet"}</span>{" "}
         <small>
-          <span className="sr-only">{project.categoryName ?? "Uncategorized"}, </span>
-          <Time at={project.lastActivityAt} relative />
+          {project.categoryName ?? "Uncategorized"} · <Time at={project.lastActivityAt} relative />
         </small>{" "}
         <StatusBadge status={project.status} />
       </button>

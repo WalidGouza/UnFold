@@ -237,6 +237,7 @@ details p { margin: 12px 0 !important; font-size: 15px !important; }
 .launch { margin: 18px 0; }
 
 .rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rows li:focus-visible { outline: 3px solid var(--focus); }
 .rows li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; }
 .rows li > svg, .choice > svg { color: var(--sub); }
 .rows li > span:not(.state, .handle) { flex: 1; min-width: 8em; overflow-wrap: anywhere; }
@@ -290,6 +291,21 @@ form > .leaving:last-child { bottom: 0; margin: 0; padding: 12px; }
 .covers button { height: 59px; padding: 0; border: 0; }
 .covers [aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
 .covers .scene { left: -54%; width: 154%; }
+
+/* Quick Switch */
+dialog.switcher { width: min(640px, 92vw); margin-top: 12vh; padding: 18px; }
+.switcher, .switcher ul { display: grid; gap: 10px; }
+.switcher .search { height: 46px; }
+.switcher .search input { width: 100%; font-size: 16px; }
+.switcher > .tools { justify-self: start; padding: 3px; background: var(--fill); border-radius: 12px; }
+.switcher ul { max-height: 46vh; margin: 0; padding: 0; overflow: auto; list-style: none; gap: 2px; }
+.switcher li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 12px; border-radius: 12px; cursor: pointer; }
+.switcher li[aria-selected="true"] { background: var(--tint); }
+.switcher li b, .switcher .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switcher .snippet { grid-column: 1 / -1; font-size: 14px; }
+mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
+.switcher p { font-size: 13px; }
+.switcher > .line small { margin-right: auto; }
 
 [role="alert"], .leaving { margin-bottom: 14px; padding: 12px; color: var(--alert); background: #ef5c621a; border-radius: 10px; overflow-wrap: anywhere; }
 [role="alert"] button, .leaving button { color: var(--text); }
