@@ -66,15 +66,19 @@ export type LaunchItem = {
   command: Command | null;
 };
 
+export type Lighting = "theme" | "localTime" | "morning" | "day" | "evening" | "night";
+
 export type Settings = {
   theme: "light" | "dark" | "system";
+  lighting: Lighting;
   reduceMotion: boolean;
   terminal: "windowsTerminal" | "powerShell" | "commandPrompt";
   layout: "grid" | "list";
 };
 
 export const defaultSettings: Settings = {
-  theme: "dark",
+  theme: "system",
+  lighting: "theme",
   reduceMotion: false,
   terminal: "windowsTerminal",
   layout: "grid",

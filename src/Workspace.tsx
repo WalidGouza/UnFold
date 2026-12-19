@@ -1,4 +1,4 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, Copy, FolderOpen, Plus, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, FolderOpen, History, NotebookPen, Paperclip, Plus, Rocket, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Checkpoint, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
@@ -100,7 +100,7 @@ export function Workspace(props: Props) {
   const toProfiles = { kind: "profiles" } as const;
   return (
     <div className="enter">
-      <div className="line">
+      <div className="line crumb">
         <button onClick={onBack}>
           <ChevronLeft />
           {backLabel}
@@ -190,13 +190,33 @@ export function Workspace(props: Props) {
 
       <div className="columns">
         <section>
-          <h2>Where I left off</h2>
+          <h2>
+            <NotebookPen aria-hidden />
+            Where I left off
+          </h2>
           <p>{project.progress || "No progress note yet."}</p>
-          {!project.archived && <button onClick={() => onWrapUp()}>Add checkpoint</button>}
+          {project.nextStep && (
+            <div className="pin">
+              <small>
+                <CircleArrowRight aria-hidden />
+                Next step
+              </small>
+              {project.nextStep}
+            </div>
+          )}
+          {!project.archived && (
+            <button className="add" onClick={() => onWrapUp()}>
+              <Plus />
+              Add checkpoint
+            </button>
+          )}
         </section>
         <section>
           <div className="line">
-            <h2>Launch profiles</h2>
+            <h2>
+              <Rocket aria-hidden />
+              Launch profiles
+            </h2>
             {!project.archived && profiles.length > 0 && (
               <button
                 title="Manage launch profiles"
@@ -234,7 +254,10 @@ export function Workspace(props: Props) {
           )}
         </section>
         <section>
-          <h2>Checkpoint history</h2>
+          <h2>
+            <History aria-hidden />
+            Checkpoint history
+          </h2>
           {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
           {checkpoints.map((checkpoint) => (
             <details key={checkpoint.id}>
@@ -249,7 +272,10 @@ export function Workspace(props: Props) {
         </section>
         <section>
           <div className="line">
-            <h2>Resources</h2>
+            <h2>
+              <Paperclip aria-hidden />
+              Resources
+            </h2>
             {!project.archived && (
               <button title="Manage resources" aria-label="Manage resources" onClick={() => setDialog(toResources)}>
                 <Plus />

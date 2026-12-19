@@ -1,4 +1,5 @@
-import { Archive, ArchiveRestore, Pencil, Play, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Ellipsis, FolderOpen, Pencil, Play, Star, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { Project } from "./api";
 
 export type ProjectActions = {
@@ -36,8 +37,10 @@ export function ResumeButton({
   );
 }
 
-export function ProjectTools({ project, actions }: Props) {
+/** On cards, `menu` gathers the less frequent actions behind a "More actions" button. */
+export function ProjectTools({ project, actions, menu = false }: Props & { menu?: boolean }) {
   const { name, favorite, archived } = project;
+  if (menu && !archived) return <CardTools project={project} actions={actions} />;
   return (
     <div className="tools">
       {!archived && (
@@ -65,6 +68,77 @@ export function ProjectTools({ project, actions }: Props) {
       <button title="Remove project" aria-label={`Remove ${name}`} onClick={() => actions.onRemove(project)}>
         <Trash2 />
       </button>
+    </div>
+  );
+}
+
+function CardTools({ project, actions }: Props) {
+  const { name, favorite } = project;
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  // Closes on a click or focus elsewhere, and on Escape, which gives focus back to the button.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => {
+      if (!root.current!.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      toggle.current!.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  const item = (label: string, Icon: typeof Pencil, run: (project: Project) => void) => (
+    <button
+      aria-label={`${label} ${name}`}
+      onClick={() => {
+        setOpen(false);
+        run(project);
+      }}
+    >
+      <Icon />
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="tools actions" ref={root}>
+      <button
+        title={favorite ? "Unfavorite" : "Favorite"}
+        aria-label={`Favorite ${name}`}
+        aria-pressed={favorite}
+        onClick={() => actions.onFavorite(project)}
+      >
+        <Star fill={favorite ? "#ffc568" : "none"} />
+      </button>
+      <button
+        ref={toggle}
+        title="More actions"
+        aria-label={`More actions for ${name}`}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis />
+      </button>
+      {open && (
+        <div className="popup" role="group" aria-label={`Actions for ${name}`}>
+          {item("Open folder", FolderOpen, actions.onOpenFolder)}
+          {item("Edit", Pencil, actions.onEdit)}
+          {item("Archive", Archive, actions.onArchive)}
+          {item("Remove", Trash2, actions.onRemove)}
+        </div>
+      )}
     </div>
   );
 }

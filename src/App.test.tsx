@@ -1,7 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { App } from "./App";
+import { App, period } from "./App";
 import type { Action, Checkpoint, LaunchItem, Project, Setup } from "./api";
 
 const { invoke, appWindow } = vi.hoisted(() => ({
@@ -9,7 +16,9 @@ const { invoke, appWindow } = vi.hoisted(() => ({
   appWindow: { onCloseRequested: vi.fn(), destroy: vi.fn() },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => appWindow }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => appWindow,
+}));
 
 // jsdom may lack modal dialogs, and its version can't trap focus anyway.
 HTMLDialogElement.prototype.showModal = function () {
@@ -34,11 +43,17 @@ const storefront: Project = {
   progress: "Registration works",
   nextStep: "Fix login validation",
 };
-const checkpoint: Checkpoint = { id: 1, progress: "Connected database", nextStep: "Add login", createdAt: 0 };
+const checkpoint: Checkpoint = {
+  id: 1,
+  progress: "Connected database",
+  nextStep: "Add login",
+  createdAt: 0,
+};
 
 let setup: Setup;
 let commands: Record<string, (args: any) => unknown>;
-const calls = (command: string) => invoke.mock.calls.filter(([name]) => name === command);
+const calls = (command: string) =>
+  invoke.mock.calls.filter(([name]) => name === command);
 
 beforeEach(() => {
   localStorage.clear();
@@ -47,22 +62,38 @@ beforeEach(() => {
     list_categories: () => [{ id: 3, name: "Work", color: "#649AFB" }],
     list_checkpoints: () => [checkpoint],
     get_setup: () => setup,
-    get_settings: () => ({ theme: "dark", reduceMotion: false, terminal: "windowsTerminal", layout: "grid" }),
+    get_settings: () => ({
+      theme: "dark",
+      lighting: "theme",
+      reduceMotion: false,
+      terminal: "windowsTerminal",
+      layout: "grid",
+    }),
     preview_relink: () => [
       { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null },
-      { ...link(2, "Budget"), kind: "file", target: "budget.xlsx", problem: "UnFold can't find it." },
+      {
+        ...link(2, "Budget"),
+        kind: "file",
+        target: "budget.xlsx",
+        problem: "UnFold can't find it.",
+      },
     ],
     resume_project: () => [],
   };
   setup = { resources: [], profiles: [] };
-  invoke.mockReset().mockImplementation(async (name: string, args: unknown) => commands[name]?.(args));
+  invoke
+    .mockReset()
+    .mockImplementation(async (name: string, args: unknown) =>
+      commands[name]?.(args),
+    );
   appWindow.onCloseRequested.mockReset().mockResolvedValue(() => {});
   appWindow.destroy.mockReset();
 });
 afterEach(cleanup);
 
 // A card's name starts with the project and goes on with its summary.
-const card = (name: string) => screen.findByRole("button", { name: new RegExp(`^${name} `) });
+const card = (name: string) =>
+  screen.findByRole("button", { name: new RegExp(`^${name} `) });
 
 async function openWorkspace() {
   await userEvent.click(await card("Storefront"));
@@ -73,13 +104,17 @@ test("an empty library offers the first project and no Continue", async () => {
   commands.list_projects = () => [];
   render(<App />);
   await screen.findByRole("button", { name: "Add your first project" });
-  expect(screen.queryByText(/^CONTINUE/)).toBeNull();
+  expect(screen.queryByText(/^Continue/)).toBeNull();
 });
 
 test("A03: opening a card runs nothing, and a double-click on Resume dispatches once", async () => {
   render(<App />);
   await openWorkspace();
-  expect([...calls("resume_project"), ...calls("open_folder"), ...calls("open_terminal")]).toEqual([]);
+  expect([
+    ...calls("resume_project"),
+    ...calls("open_folder"),
+    ...calls("open_terminal"),
+  ]).toEqual([]);
 
   await userEvent.dblClick(screen.getByRole("button", { name: "Resume" }));
   expect(calls("resume_project")).toEqual([
@@ -104,7 +139,9 @@ test("the folder name is only suggested, and a duplicate needs a second confirma
     return 1;
   };
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "New project" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "New project" }),
+  );
   const name = screen.getByLabelText<HTMLInputElement>("Project name");
   await userEvent.click(screen.getByRole("button", { name: "Choose folder" }));
   await waitFor(() => expect(name.value).toBe("Été 2026"));
@@ -125,7 +162,9 @@ test("A04: an older checkpoint becomes a draft and saves as a new entry", async 
   await openWorkspace();
   await screen.findByText("Connected database");
   await userEvent.click(screen.getByRole("button", { name: "Reuse as draft" }));
-  await userEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save checkpoint" }),
+  );
   expect(calls("save_checkpoint")[0][1]).toEqual({
     projectId: 1,
     progress: "Connected database",
@@ -145,7 +184,9 @@ test("a failed save keeps the draft, and leaving with edits asks first", async (
   const next = screen.getByLabelText<HTMLInputElement>("Next step");
   await userEvent.clear(next);
   await userEvent.type(next, "Add a test");
-  await userEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save checkpoint" }),
+  );
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("Disk full");
   expect(document.activeElement).toBe(alert);
@@ -162,8 +203,12 @@ test("a failed save keeps the draft, and leaving with edits asks first", async (
   const event = { preventDefault: vi.fn() };
   appWindow.onCloseRequested.mock.lastCall![0](event);
   expect(event.preventDefault).toHaveBeenCalled();
-  const question = await screen.findByRole("group", { name: "Unsaved changes" });
-  await userEvent.click(within(question).getByRole("button", { name: "Discard" }));
+  const question = await screen.findByRole("group", {
+    name: "Unsaved changes",
+  });
+  await userEvent.click(
+    within(question).getByRole("button", { name: "Discard" }),
+  );
   expect(appWindow.destroy).toHaveBeenCalled();
 });
 
@@ -183,26 +228,65 @@ test("a failed action explains itself and can be retried", async () => {
 
 const samples: Project[] = [
   storefront,
-  { ...storefront, id: 2, name: "Data analysis", categoryId: 2, status: "paused", nextStep: "Review OUTLIERS" },
-  { ...storefront, id: 3, name: "Thesis", categoryId: 2, status: "paused", nextStep: "Check citations" },
-  { ...storefront, id: 4, name: "Outlier report", categoryId: 2, nextStep: null, favorite: true },
-  { ...storefront, id: 5, name: "Old outliers", categoryId: 2, status: "paused", archived: true },
+  {
+    ...storefront,
+    id: 2,
+    name: "Data analysis",
+    categoryId: 2,
+    status: "paused",
+    nextStep: "Review OUTLIERS",
+  },
+  {
+    ...storefront,
+    id: 3,
+    name: "Thesis",
+    categoryId: 2,
+    status: "paused",
+    nextStep: "Check citations",
+  },
+  {
+    ...storefront,
+    id: 4,
+    name: "Outlier report",
+    categoryId: 2,
+    nextStep: null,
+    favorite: true,
+  },
+  {
+    ...storefront,
+    id: 5,
+    name: "Old outliers",
+    categoryId: 2,
+    status: "paused",
+    archived: true,
+  },
 ];
-const listed = () => [...document.querySelectorAll(".card b")].map((name) => name.textContent);
+const listed = () =>
+  [...document.querySelectorAll(".card b")].map((name) => name.textContent);
 
 test("A02: search, category and status combine, and clearing restores every unarchived project", async () => {
   commands.list_projects = () => samples;
-  commands.list_categories = () => [{ id: 2, name: "University", color: "#41D285" }];
+  commands.list_categories = () => [
+    { id: 2, name: "University", color: "#41D285" },
+  ];
   render(<App />);
-  await screen.findByText(/^CONTINUE/);
-  const everything = ["Storefront", "Data analysis", "Thesis", "Outlier report"];
+  await screen.findByText(/^Continue/);
+  const everything = [
+    "Storefront",
+    "Data analysis",
+    "Thesis",
+    "Outlier report",
+  ];
   expect(listed()).toEqual(everything);
 
   await userEvent.keyboard("{Control>}k{/Control}outlier");
   expect(listed()).toEqual(["Data analysis", "Outlier report"]);
-  expect(screen.queryByText(/^CONTINUE/)).toBeNull();
+  expect(screen.queryByText(/^Continue/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "University" }));
-  await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "paused");
+  await userEvent.selectOptions(
+    screen.getByLabelText("Filter by status"),
+    "paused",
+  );
   expect(listed()).toEqual(["Data analysis"]);
 
   // Switching the layout keeps the query.
@@ -210,14 +294,24 @@ test("A02: search, category and status combine, and clearing restores every unar
   expect(listed()).toEqual(["Data analysis"]);
   expect(calls("save_settings")[0][1].settings.layout).toBe("list");
 
-  await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "blocked");
+  await userEvent.selectOptions(
+    screen.getByLabelText("Filter by status"),
+    "blocked",
+  );
   screen.getByText(/No matching projects/);
-  expect(screen.getByLabelText<HTMLInputElement>("Search projects").value).toBe("outlier");
+  expect(screen.getByLabelText<HTMLInputElement>("Search projects").value).toBe(
+    "outlier",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(listed()).toEqual(everything);
 
   await userEvent.selectOptions(screen.getByLabelText("Sort by"), "name");
-  expect(listed()).toEqual(["Data analysis", "Outlier report", "Storefront", "Thesis"]);
+  expect(listed()).toEqual([
+    "Data analysis",
+    "Outlier report",
+    "Storefront",
+    "Thesis",
+  ]);
   await userEvent.click(screen.getByRole("button", { name: "Favorites" }));
   expect(listed()).toEqual(["Outlier report"]);
   await userEvent.click(screen.getByRole("button", { name: "Archive" }));
@@ -259,13 +353,16 @@ test("the sidebar drawer takes focus, and closes on Escape or a choice", async (
 test("A11: archive, restore, then remove only after confirmation", async () => {
   let project: Project | null = storefront;
   commands.list_projects = () => (project ? [project] : []);
-  commands.set_archived = ({ archived }) => void (project = { ...storefront, archived });
+  commands.set_archived = ({ archived }) =>
+    void (project = { ...storefront, archived });
   commands.remove_project = () => void (project = null);
   render(<App />);
   await openWorkspace();
   const workspace = within(screen.getByRole("main"));
 
-  await userEvent.click(workspace.getByRole("button", { name: "Archive Storefront" }));
+  await userEvent.click(
+    workspace.getByRole("button", { name: "Archive Storefront" }),
+  );
   await screen.findByText("Project archived");
   await workspace.findByText(/This project is archived/);
   for (const name of ["Resume", "Open folder", "Terminal", "Wrap up"]) {
@@ -274,13 +371,23 @@ test("A11: archive, restore, then remove only after confirmation", async () => {
   await userEvent.click(workspace.getByRole("button", { name: "Restore" }));
   await workspace.findByRole("button", { name: "Resume" });
 
-  await userEvent.click(workspace.getByRole("button", { name: "Remove Storefront" }));
-  const dialog = within(screen.getByRole("dialog", { name: "Remove project?" }));
-  dialog.getByText(/Delete “Storefront” and all its local checkpoints.*D:\\Projects\\Storefront will stay untouched/);
+  await userEvent.click(
+    workspace.getByRole("button", { name: "Remove Storefront" }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Remove project?" }),
+  );
+  dialog.getByText(
+    /Delete “Storefront” and all its local checkpoints.*D:\\Projects\\Storefront will stay untouched/,
+  );
   expect(calls("remove_project")).toEqual([]);
-  await userEvent.click(dialog.getByRole("button", { name: "Remove permanently" }));
+  await userEvent.click(
+    dialog.getByRole("button", { name: "Remove permanently" }),
+  );
   await screen.findByRole("button", { name: "Add your first project" });
-  expect(calls("remove_project")).toEqual([["remove_project", { projectId: 1 }]]);
+  expect(calls("remove_project")).toEqual([
+    ["remove_project", { projectId: 1 }],
+  ]);
 });
 
 test("a failed edit keeps the changes for a retry", async () => {
@@ -288,8 +395,13 @@ test("a failed edit keeps the changes for a retry", async () => {
     throw { kind: "storage", message: "Disk full" };
   };
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Edit Storefront" }));
-  await userEvent.click(screen.getByRole("button", { name: "Cover 3" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "More actions for Storefront" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit Storefront" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Dunes" }));
   const name = screen.getByLabelText<HTMLInputElement>("Project name");
   await userEvent.type(name, " 2");
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -313,32 +425,54 @@ test("a failed edit keeps the changes for a retry", async () => {
 
 test("a moved folder is located, keeps the project's name and warns about duplicates", async () => {
   commands.resume_project = () => {
-    throw { kind: "folderMissing", message: "UnFold can't open D:\\Projects\\Storefront" };
+    throw {
+      kind: "folderMissing",
+      message: "UnFold can't open D:\\Projects\\Storefront",
+    };
   };
   commands.pick_folder = () => "E:\\Moved";
   commands.update_project = ({ project }) => {
     if (!project.allowDuplicate)
-      throw { kind: "duplicate", message: "This folder already belongs to Thesis.", projectId: 3, projectName: "Thesis" };
+      throw {
+        kind: "duplicate",
+        message: "This folder already belongs to Thesis.",
+        projectId: 3,
+        projectName: "Thesis",
+      };
   };
   commands.list_projects = () => samples;
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Resume Storefront" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Locate folder" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Resume Storefront" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Locate folder" }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Change folder" }));
   await screen.findByText("E:\\Moved");
-  await screen.findByText(/^1 of 2 saved items inside the project are in this folder/);
+  await screen.findByText(
+    /^1 of 2 saved items inside the project are in this folder/,
+  );
   screen.getByText("Budget · budget.xlsx");
-  expect(screen.getByLabelText<HTMLInputElement>("Project name").value).toBe("Storefront");
+  expect(screen.getByLabelText<HTMLInputElement>("Project name").value).toBe(
+    "Storefront",
+  );
 
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByRole("button", { name: "Open Thesis" });
   await userEvent.click(screen.getByRole("button", { name: "Save anyway" }));
   await screen.findByText("Project saved");
-  expect(calls("update_project").at(-1)![1].project).toMatchObject({ rootPath: "E:\\Moved", allowDuplicate: true });
+  expect(calls("update_project").at(-1)![1].project).toMatchObject({
+    rootPath: "E:\\Moved",
+    allowDuplicate: true,
+  });
 });
 
 test("Uncategorized lists only projects without a category", async () => {
-  commands.list_projects = () => [storefront, { ...samples[1], categoryId: null, categoryName: null }];
+  commands.list_projects = () => [
+    storefront,
+    { ...samples[1], categoryId: null, categoryName: null },
+  ];
   render(<App />);
   await card("Storefront");
   await userEvent.click(screen.getByRole("button", { name: "Uncategorized" }));
@@ -353,7 +487,8 @@ test("categories are added, renamed, and removed after a confirmation", async ()
   commands.list_categories = () => [university, work];
   render(<App />);
   await screen.findByRole("button", { name: "Work" });
-  const open = () => userEvent.click(screen.getByRole("button", { name: "Manage categories" }));
+  const open = () =>
+    userEvent.click(screen.getByRole("button", { name: "Manage categories" }));
   const saved = async () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     return calls("save_categories").at(-1)![1].categories;
@@ -362,19 +497,30 @@ test("categories are added, renamed, and removed after a confirmation", async ()
   await open();
   await userEvent.type(screen.getByLabelText("New category"), "Clients");
   await userEvent.click(screen.getByRole("button", { name: "Add category" }));
-  expect(await saved()).toEqual([university, work, { id: null, name: "Clients" }]);
+  expect(await saved()).toEqual([
+    university,
+    work,
+    { id: null, name: "Clients" },
+  ]);
 
   await open();
   await userEvent.click(screen.getByRole("button", { name: "Rename Work" }));
-  await userEvent.type(screen.getByRole("textbox", { name: "Rename Work" }), "shop");
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Rename Work" }),
+    "shop",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Save category" }));
   expect(await saved()).toEqual([university, { ...work, name: "Workshop" }]);
 
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Delete University" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Delete University" }),
+  );
   screen.getByText(/Its projects will become uncategorized/);
   expect(calls("save_categories")).toHaveLength(2);
-  await userEvent.click(screen.getByRole("button", { name: "Remove category" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Remove category" }),
+  );
   expect(await saved()).toEqual([work]);
 });
 
@@ -388,7 +534,12 @@ const link = (id: number, name: string): Action => ({
   args: [],
   folder: "",
 });
-const result = (actionId: number, name: string, state: LaunchItem["state"], message?: string): LaunchItem => ({
+const result = (
+  actionId: number,
+  name: string,
+  state: LaunchItem["state"],
+  message?: string,
+): LaunchItem => ({
   actionId,
   name,
   kind: "link",
@@ -406,46 +557,92 @@ test("A05: a profile chosen once is used once, in both selectors", async () => {
   commands.resume_project = () => [result(2, "Report", "requested")];
   render(<App />);
   await openWorkspace();
-  const selector = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Launch profile" });
+  const selector = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "Launch profile",
+  });
   await userEvent.click(screen.getByRole("radio", { name: /^Testing/ }));
   expect(selector.value).toBe("2");
   screen.getByText("Only this time. Development stays the default.");
 
   await userEvent.click(screen.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(selector.value).toBe("1"));
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Development/ }).checked).toBe(true);
-  expect(calls("resume_project").map(([, args]) => args.profileId)).toEqual([2]);
+  expect(
+    screen.getByRole<HTMLInputElement>("radio", { name: /^Development/ })
+      .checked,
+  ).toBe(true);
+  expect(calls("resume_project").map(([, args]) => args.profileId)).toEqual([
+    2,
+  ]);
 });
 
 test("A07 and A08: available actions run only on request, and a retry leaves the others alone", async () => {
-  setup.profiles = [{ id: 1, name: "Development", isDefault: true, actions: [link(1, "Editor"), link(2, "Site")] }];
+  setup.profiles = [
+    {
+      id: 1,
+      name: "Development",
+      isDefault: true,
+      actions: [link(1, "Editor"), link(2, "Site")],
+    },
+  ];
   commands.resume_project = ({ runAvailable }) =>
     runAvailable
-      ? [result(1, "Editor", "skipped", "UnFold can't find it."), result(2, "Site", "requested")]
-      : [result(1, "Editor", "blocked", "UnFold can't find it."), result(2, "Site", "ready")];
+      ? [
+          result(1, "Editor", "skipped", "UnFold can't find it."),
+          result(2, "Site", "requested"),
+        ]
+      : [
+          result(1, "Editor", "blocked", "UnFold can't find it."),
+          result(2, "Site", "ready"),
+        ];
   commands.run_actions = () => [result(1, "Editor", "requested")];
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Resume Storefront" }));
-  const heading = await screen.findByRole("heading", { name: "Nothing has opened yet" });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Resume Storefront" }),
+  );
+  const heading = await screen.findByRole("heading", {
+    name: "Nothing has opened yet",
+  });
   expect(document.activeElement).toBe(heading);
 
-  const available = screen.getByRole("button", { name: "Run available actions" });
-  await waitFor(() => expect(available.getAttribute("aria-disabled")).toBe("false"));
+  const available = screen.getByRole("button", {
+    name: "Run available actions",
+  });
+  await waitFor(() =>
+    expect(available.getAttribute("aria-disabled")).toBe("false"),
+  );
   await userEvent.click(available);
   const retry = await screen.findByRole("button", { name: "Retry Editor" });
-  await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("false"));
+  await waitFor(() =>
+    expect(retry.getAttribute("aria-disabled")).toBe("false"),
+  );
   await userEvent.dblClick(retry);
   await screen.findByRole("heading", { name: "2 of 2 actions requested" });
-  expect(calls("run_actions")).toEqual([["run_actions", { projectId: 1, actionIds: [1] }]]);
+  expect(calls("run_actions")).toEqual([
+    ["run_actions", { projectId: 1, actionIds: [1] }],
+  ]);
   expect(calls("resume_project")).toHaveLength(2);
 });
 
 test("A09: a command shows everything it runs, and cancelling never approves it", async () => {
-  const command = { program: "C:\\Tools\\serve.exe", args: ["--port", "4000"], folder: "D:\\Projects\\Storefront" };
+  const command = {
+    program: "C:\\Tools\\serve.exe",
+    args: ["--port", "4000"],
+    folder: "D:\\Projects\\Storefront",
+  };
   commands.resume_project = () =>
     calls("approve_command").length
       ? [result(1, "Server", "requested")]
-      : [{ ...result(1, "Server", "blocked", "Review this command before it runs."), command }];
+      : [
+          {
+            ...result(
+              1,
+              "Server",
+              "blocked",
+              "Review this command before it runs.",
+            ),
+            command,
+          },
+        ];
   render(<App />);
   await openWorkspace();
   await userEvent.click(screen.getByRole("button", { name: "Resume" }));
@@ -457,36 +654,60 @@ test("A09: a command shows everything it runs, and cancelling never approves it"
   expect(calls("approve_command")).toEqual([]);
 
   const resume = screen.getByRole("button", { name: "Resume" });
-  await waitFor(() => expect(resume.getAttribute("aria-disabled")).toBe("false"));
+  await waitFor(() =>
+    expect(resume.getAttribute("aria-disabled")).toBe("false"),
+  );
   await userEvent.click(resume);
-  const approve = await screen.findByRole("button", { name: "Approve and resume" });
-  await waitFor(() => expect(approve.getAttribute("aria-disabled")).toBe("false"));
+  const approve = await screen.findByRole("button", {
+    name: "Approve and resume",
+  });
+  await waitFor(() =>
+    expect(approve.getAttribute("aria-disabled")).toBe("false"),
+  );
   await userEvent.click(approve);
   await screen.findByRole("heading", { name: "1 of 1 actions requested" });
-  expect(calls("approve_command")).toEqual([["approve_command", { projectId: 1, actionId: 1, seen: command }]]);
+  expect(calls("approve_command")).toEqual([
+    ["approve_command", { projectId: 1, actionId: 1, seen: command }],
+  ]);
 });
 
 test("a profile is built from a resource and a new link, reordered, and saved once", async () => {
   setup.resources = [{ ...link(7, "Course page"), problem: null }];
   render(<App />);
   await openWorkspace();
-  await userEvent.click(await screen.findByRole("button", { name: "Create launch profile" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Create launch profile" }),
+  );
   await userEvent.type(screen.getByLabelText("Profile name"), "Reading");
   await userEvent.click(screen.getByRole("button", { name: "Add action" }));
-  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save profile" });
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Save profile",
+  });
   expect(save.disabled).toBe(true);
-  await userEvent.selectOptions(screen.getByLabelText("What to open"), "Course page");
+  await userEvent.selectOptions(
+    screen.getByLabelText("What to open"),
+    "Course page",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Add action" }));
   await userEvent.selectOptions(screen.getByLabelText("What to open"), "Link");
-  await userEvent.type(screen.getByLabelText("Web address"), "http://localhost:3000");
+  await userEvent.type(
+    screen.getByLabelText("Web address"),
+    "http://localhost:3000",
+  );
   // The name follows the address until it's typed by hand.
-  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("localhost:3000");
-  await userEvent.click(screen.getByRole("button", { name: "Move localhost:3000 up" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(
+    "localhost:3000",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Move localhost:3000 up" }),
+  );
   await userEvent.click(save);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const [[, saved]] = calls("save_profile");
   expect(saved.profile.isDefault).toBe(true);
-  expect(saved.profile.actions.map((a: any) => [a.resourceId, a.target])).toEqual([
+  expect(
+    saved.profile.actions.map((a: any) => [a.resourceId, a.target]),
+  ).toEqual([
     [null, "http://localhost:3000"],
     [7, "https://example.com/"],
   ]);
@@ -496,16 +717,32 @@ test("a profile is built from a resource and a new link, reordered, and saved on
 test("removing a used resource names the profiles and needs a choice", async () => {
   setup = {
     resources: [{ ...link(7, "Course page"), problem: null }],
-    profiles: [{ id: 1, name: "Reading", isDefault: true, actions: [{ ...link(1, "Course page"), resourceId: 7 }] }],
+    profiles: [
+      {
+        id: 1,
+        name: "Reading",
+        isDefault: true,
+        actions: [{ ...link(1, "Course page"), resourceId: 7 }],
+      },
+    ],
   };
   render(<App />);
   await openWorkspace();
-  await userEvent.click(screen.getByRole("button", { name: "Manage resources" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Remove Course page" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Manage resources" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove Course page" }),
+  );
   screen.getByText("These launch profiles use it: Reading.");
-  const remove = screen.getByRole<HTMLButtonElement>("button", { name: "Remove resource" });
+  const remove = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Remove resource",
+  });
   expect(remove.disabled).toBe(true);
-  await userEvent.selectOptions(screen.getByLabelText("In these profiles"), "Remove its actions");
+  await userEvent.selectOptions(
+    screen.getByLabelText("In these profiles"),
+    "Remove its actions",
+  );
   await userEvent.click(remove);
   await screen.findByRole("heading", { name: "Manage resources" });
   expect(calls("remove_resource")[0][1]).toEqual({
@@ -519,36 +756,69 @@ test("removing a used resource names the profiles and needs a choice", async () 
 test("A12: an invalid backup changes nothing, and a valid one asks before replacing", async () => {
   commands.pick_backup = () => "D:\\Backups\\UnFold.json";
   commands.preview_backup = () => {
-    throw { kind: "invalid", message: "This backup can't be restored. This file isn't an UnFold backup. Nothing was changed." };
+    throw {
+      kind: "invalid",
+      message:
+        "This backup can't be restored. This file isn't an UnFold backup. Nothing was changed.",
+    };
   };
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Settings", level: 1 }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Settings" }),
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole("heading", { name: "Settings", level: 1 }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
   await screen.findByText(/This file isn't an UnFold backup/);
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  commands.preview_backup = () => ({ projects: 3, checkpoints: 1, resources: 0, profiles: 2 });
+  commands.preview_backup = () => ({
+    projects: 3,
+    checkpoints: 1,
+    resources: 0,
+    profiles: 2,
+  });
   await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
   await screen.findByText("3 projects");
   screen.getByText("1 checkpoint");
   expect(calls("restore_backup")).toEqual([]);
-  await userEvent.click(screen.getByRole("button", { name: "Replace my data" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Replace my data" }),
+  );
   await screen.findByRole("heading", { name: "Project library" });
-  expect(calls("restore_backup")).toEqual([["restore_backup", { file: "D:\\Backups\\UnFold.json" }]]);
-  expect([...calls("resume_project"), ...calls("open_folder"), ...calls("run_actions")]).toEqual([]);
+  expect(calls("restore_backup")).toEqual([
+    ["restore_backup", { file: "D:\\Backups\\UnFold.json" }],
+  ]);
+  expect([
+    ...calls("resume_project"),
+    ...calls("open_folder"),
+    ...calls("run_actions"),
+  ]).toEqual([]);
 });
 
 test("A13: themes and preferences apply at once and are saved", async () => {
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Settings" }),
+  );
   await userEvent.click(screen.getByRole("radio", { name: "Light" }));
-  await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+  await waitFor(() =>
+    expect(document.documentElement.dataset.theme).toBe("light"),
+  );
   await userEvent.click(screen.getByRole("switch", { name: /Reduce motion/ }));
-  await waitFor(() => expect(document.documentElement.classList.contains("reduce-motion")).toBe(true));
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Default terminal/ }), "PowerShell");
+  await waitFor(() =>
+    expect(document.documentElement.classList.contains("reduce-motion")).toBe(
+      true,
+    ),
+  );
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: /Default terminal/ }),
+    "PowerShell",
+  );
   expect(calls("save_settings").at(-1)![1].settings).toEqual({
     theme: "light",
+    lighting: "theme",
     reduceMotion: true,
     terminal: "powerShell",
     layout: "grid",
@@ -557,11 +827,32 @@ test("A13: themes and preferences apply at once and are saved", async () => {
 
 test("a missing terminal leads to Settings", async () => {
   commands.open_terminal = () => {
-    throw { kind: "noTerminal", message: "UnFold can't find Windows Terminal. Choose another terminal in Settings." };
+    throw {
+      kind: "noTerminal",
+      message:
+        "UnFold can't find Windows Terminal. Choose another terminal in Settings.",
+    };
   };
   render(<App />);
   await openWorkspace();
   await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Choose a terminal" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Choose a terminal" }),
+  );
   screen.getByRole("heading", { name: "Settings", level: 1 });
+});
+
+test("banner lighting follows the clock's four periods", () => {
+  expect([0, 5, 6, 9, 10, 16, 17, 19, 20, 23].map(period)).toEqual([
+    "night",
+    "night",
+    "morning",
+    "morning",
+    "day",
+    "day",
+    "evening",
+    "evening",
+    "night",
+    "night",
+  ]);
 });

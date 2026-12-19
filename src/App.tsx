@@ -1,4 +1,4 @@
-import { Archive, Folder, Menu, Plus, Search, Settings as Gear, Star, Tags, X } from "lucide-react";
+import { Archive, LayoutGrid, Menu, Moon, Plus, Search, Settings as Gear, Star, Sun, Tags, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type Category,
@@ -29,7 +29,7 @@ type OpenDialog =
   | { kind: "wrapUp"; initial: Draft };
 
 const navigation = [
-  { view: "library", label: "Library", Icon: Folder },
+  { view: "library", label: "Library", Icon: LayoutGrid },
   { view: "favorites", label: "Favorites", Icon: Star },
   { view: "archive", label: "Archive", Icon: Archive },
 ] as const;
@@ -106,16 +106,36 @@ export function App() {
   }, []);
 
   // System follows Windows, and changes with it.
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true);
   useEffect(() => {
-    const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const theme = settings.theme === "system" ? (dark?.matches === false ? "light" : "dark") : settings.theme;
-      document.documentElement.dataset.theme = theme;
+    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const sync = () => setSystemDark(query!.matches);
+    query?.addEventListener("change", sync);
+    return () => query?.removeEventListener("change", sync);
+  }, []);
+  const dark = settings.theme === "system" ? systemDark : settings.theme === "dark";
+
+  // Local time checks the clock twice a minute and when the window comes back.
+  const [hour, setHour] = useState(() => new Date().getHours());
+  useEffect(() => {
+    if (settings.lighting !== "localTime") return;
+    const tick = () => setHour(new Date().getHours());
+    tick();
+    const timer = setInterval(tick, 30000);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", tick);
     };
-    apply();
-    dark?.addEventListener("change", apply);
-    return () => dark?.removeEventListener("change", apply);
-  }, [settings.theme]);
+  }, [settings.lighting]);
+
+  useLayoutEffect(() => {
+    const { lighting } = settings;
+    const root = document.documentElement;
+    root.dataset.theme = dark ? "dark" : "light";
+    root.dataset.phase =
+      lighting === "theme" ? (dark ? "night" : "day") : lighting === "localTime" ? period(hour) : lighting;
+  }, [dark, settings.lighting, hour]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
@@ -276,7 +296,7 @@ export function App() {
           ))}
         </nav>
         <hr />
-        <small id="categories">CATEGORIES</small>
+        <small id="categories">Categories</small>
         <nav aria-labelledby="categories">
           {[...categories, uncategorizedRow].map(({ id, name }, i) => (
             <button
@@ -294,14 +314,23 @@ export function App() {
           <Tags />
           Manage categories
         </button>
-        <button
-          className={settingsOpen ? "on" : ""}
-          aria-current={settingsOpen ? "page" : undefined}
-          onClick={showSettings}
-        >
-          <Gear />
-          Settings
-        </button>
+        <div className="preferences">
+          <button
+            className={settingsOpen ? "on" : ""}
+            aria-current={settingsOpen ? "page" : undefined}
+            onClick={showSettings}
+          >
+            <Gear />
+            Settings
+          </button>
+          <button
+            title={dark ? "Use light mode" : "Use dark mode"}
+            aria-label={dark ? "Use light mode" : "Use dark mode"}
+            onClick={() => saveSettings({ ...settings, theme: dark ? "light" : "dark" })}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+        </div>
       </aside>
       {drawer && <div className="shade" onClick={() => setDrawer(false)} />}
 
@@ -323,7 +352,7 @@ export function App() {
               ref={search}
               type="search"
               aria-label="Search projects"
-              placeholder="Search projects or next steps"
+              placeholder="Search projects"
               value={query.text}
               onChange={(e) => browse({ text: e.target.value })}
             />
@@ -466,4 +495,9 @@ export function App() {
       )}
     </>
   );
+}
+
+/** Morning from 06:00, day from 10:00, evening from 17:00 and night from 20:00, on this computer's clock. */
+export function period(hour: number) {
+  return hour < 6 || hour >= 20 ? "night" : hour < 10 ? "morning" : hour < 17 ? "day" : "evening";
 }
