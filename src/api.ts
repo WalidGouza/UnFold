@@ -19,11 +19,21 @@ export type Project = {
   favorite: boolean;
   archived: boolean;
   lastActivityAt: number;
+  /** Place in the Pinned strip, 1 to 3. */
+  pin: number | null;
   progress: string | null;
   nextStep: string | null;
 };
 
-export type Checkpoint = { id: number; progress: string; nextStep: string; createdAt: number };
+export type Checkpoint = {
+  id: number;
+  progress: string;
+  nextStep: string;
+  createdAt: number;
+  /** What was chosen and why. Empty when none was saved. */
+  decision: string;
+  decisionPinned: boolean;
+};
 
 export type ProjectForm = {
   name: string;
@@ -34,7 +44,10 @@ export type ProjectForm = {
   allowDuplicate: boolean;
 };
 
-export type Draft = { progress: string; nextStep: string; status: Status };
+/** `replace` pins the new decision and unpins the older ones, whose checkpoints stay as saved. */
+export type Pin = "no" | "add" | "replace";
+
+export type Draft = { progress: string; nextStep: string; status: Status; decision: string; pin: Pin };
 
 export type Kind = "file" | "folder" | "app" | "link" | "terminal" | "command";
 
@@ -91,7 +104,7 @@ export type Hit = {
   projectId: number;
   projectName: string;
   archived: boolean;
-  kind: "project" | "nextStep" | "note" | "resource" | "profile";
+  kind: "project" | "nextStep" | "note" | "decision" | "resource" | "profile";
   sourceId: number | null;
   text: string;
   at: number | null;
@@ -131,6 +144,10 @@ export const api = {
     invoke<void>("update_project", { projectId, project }),
   setFavorite: (projectId: number, favorite: boolean) => invoke<void>("set_favorite", { projectId, favorite }),
   setArchived: (projectId: number, archived: boolean) => invoke<void>("set_archived", { projectId, archived }),
+  /** The whole Pinned strip, in order. */
+  setPins: (projectIds: number[]) => invoke<void>("set_pins", { projectIds }),
+  setDecisionPinned: (checkpointId: number, pinned: boolean) =>
+    invoke<void>("set_decision_pinned", { checkpointId, pinned }),
   removeProject: (projectId: number) => invoke<void>("remove_project", { projectId }),
   listCheckpoints: (projectId: number) => invoke<Checkpoint[]>("list_checkpoints", { projectId }),
   saveCheckpoint: (projectId: number, draft: Draft) =>

@@ -7,6 +7,7 @@ const sources: Record<Hit["kind"], string> = {
   project: "Project",
   nextStep: "Next step",
   note: "Note",
+  decision: "Decision",
   resource: "Resource",
   profile: "Launch profile",
 };

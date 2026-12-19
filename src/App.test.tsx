@@ -40,6 +40,7 @@ const storefront: Project = {
   favorite: false,
   archived: false,
   lastActivityAt: Date.now(),
+  pin: null,
   progress: "Registration works",
   nextStep: "Fix login validation",
 };
@@ -48,6 +49,8 @@ const checkpoint: Checkpoint = {
   progress: "Connected database",
   nextStep: "Add login",
   createdAt: 0,
+  decision: "",
+  decisionPinned: false,
 };
 
 let setup: Setup;
@@ -170,6 +173,8 @@ test("A04: an older checkpoint becomes a draft and saves as a new entry", async 
     progress: "Connected database",
     nextStep: "Add login",
     status: "active",
+    decision: "",
+    pin: "no",
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
@@ -942,4 +947,81 @@ test("M1: archived results restore instead of resuming", async () => {
   expect(calls("resume_project")).toEqual([]);
   await userEvent.click(palette.getByRole("button", { name: "Restore Storefront" }));
   await waitFor(() => expect(calls("set_archived")).toEqual([["set_archived", { projectId: 1, archived: false }]]));
+});
+
+test("M2: a pinned decision survives a failed save, and links back to its checkpoint", async () => {
+  let fail = true;
+  commands.save_checkpoint = () => {
+    if (fail) throw { kind: "storage", message: "Disk full" };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  await userEvent.clear(screen.getByLabelText("Next step"));
+  await userEvent.type(screen.getByLabelText("Decision (optional)"), "Keep both charts until the supervisor replies");
+  await userEvent.click(screen.getByRole("checkbox", { name: "Pin it to the workspace" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+  await screen.findByRole("alert");
+  fail = false;
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const saves = calls("save_checkpoint").map(([, args]) => args);
+  expect(saves).toEqual([saves[1], saves[1]]);
+  expect(saves[1]).toEqual({
+    projectId: 1,
+    progress: "Registration works",
+    nextStep: "",
+    status: "active",
+    decision: "Keep both charts until the supervisor replies",
+    pin: "add",
+  });
+});
+
+test("M2: the workspace leads with the next step, then the note and the pinned decision", async () => {
+  const decided = { ...checkpoint, id: 7, decision: "Keep both charts", decisionPinned: true };
+  commands.list_projects = () => [{ ...storefront, nextStep: "" }];
+  commands.list_checkpoints = () => [{ ...checkpoint, id: 8, progress: "Later note" }, decided];
+  render(<App />);
+  await openWorkspace();
+  const decision = await screen.findByText("Keep both charts", { selector: ".decision p" });
+  const notes = decision.closest("section")!;
+  expect(notes.textContent).toMatch(/Next step\s*No next step saved.*Registration works.*Pinned decision/);
+  within(notes).getByRole("button", { name: "Edit next step" });
+
+  // The date opens the decision's own checkpoint, even when the filters hide it.
+  await userEvent.type(screen.getByLabelText("Filter history"), "later");
+  expect(document.getElementById("checkpoint-7")).toBeNull();
+  await userEvent.click(within(decision.closest(".decision")!).getByTitle("Show its checkpoint"));
+  await waitFor(() => expect(document.getElementById("checkpoint-7")).toHaveProperty("open", true));
+
+  await userEvent.click(screen.getByRole("button", { name: "Decisions", pressed: false }));
+  expect(document.getElementById("checkpoint-8")).toBeNull();
+  await userEvent.click(within(notes).getByRole("button", { name: "Unpin" }));
+  await waitFor(() => expect(calls("set_decision_pinned")).toEqual([["set_decision_pinned", { checkpointId: 7, pinned: false }]]));
+  expect(calls("save_checkpoint")).toEqual([]);
+});
+
+test("M2: three pins at most, the fourth asks which to replace, and order is manual", async () => {
+  const names = ["Alpha", "Beta", "Gamma", "Delta"];
+  commands.list_projects = () =>
+    names.map((name, index) => ({ ...storefront, id: index + 1, name, pin: index < 3 ? index + 1 : null }));
+  render(<App />);
+  const strip = within(await screen.findByRole("region", { name: "Pinned" }));
+  expect(strip.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    expect.stringContaining("Alpha"),
+    expect.stringContaining("Beta"),
+    expect.stringContaining("Gamma"),
+  ]);
+  await userEvent.click(strip.getByRole("button", { name: "Move Alpha later" }));
+  expect(calls("set_pins").pop()).toEqual(["set_pins", { projectIds: [2, 1, 3] }]);
+  await userEvent.click(strip.getByRole("button", { name: "Move Alpha earlier" }));
+  expect(calls("set_pins")).toHaveLength(1);
+
+  await userEvent.click(screen.getByRole("button", { name: "More actions for Delta" }));
+  await userEvent.click(screen.getByRole("button", { name: "Pin Delta" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Replace a pin?" }));
+  await userEvent.click(dialog.getByRole("radio", { name: "Beta" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Pin Delta" }));
+  await waitFor(() => expect(calls("set_pins").pop()).toEqual(["set_pins", { projectIds: [1, 4, 3] }]));
+  expect([...calls("resume_project"), ...calls("save_checkpoint")]).toEqual([]);
 });

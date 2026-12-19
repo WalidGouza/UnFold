@@ -12,7 +12,7 @@ pub struct Hit {
     pub project_id: i64,
     pub project_name: String,
     pub archived: bool,
-    /// `project`, `nextStep`, `note`, `resource` or `profile`.
+    /// `project`, `nextStep`, `note`, `decision`, `resource` or `profile`.
     pub kind: String,
     pub source_id: Option<i64>,
     pub text: String,
@@ -36,8 +36,9 @@ impl Library {
                  SELECT id AS project_id, 'project' AS kind, NULL AS source_id, name AS text, NULL AS at, 0 AS rank FROM projects
                  UNION ALL SELECT project_id, 'nextStep', id, next_step, created_at, 1 FROM checkpoints
                  UNION ALL SELECT project_id, 'note', id, progress, created_at, 2 FROM checkpoints
-                 UNION ALL SELECT project_id, 'resource', id, name, NULL, 3 FROM resources
-                 UNION ALL SELECT project_id, 'profile', id, name, NULL, 4 FROM profiles
+                 UNION ALL SELECT project_id, 'decision', id, decision, created_at, 3 FROM checkpoints
+                 UNION ALL SELECT project_id, 'resource', id, name, NULL, 4 FROM resources
+                 UNION ALL SELECT project_id, 'profile', id, name, NULL, 5 FROM profiles
              ) h ON h.project_id = p.id
              WHERE p.archived = ?
              ORDER BY p.last_activity_at DESC, p.id DESC, h.rank, h.at DESC, h.source_id DESC",
@@ -68,7 +69,7 @@ mod tests {
     use crate::{
         launch::{Item, Kind},
         library::{
-            Status,
+            Pin, Status,
             tests::{FakePlatform, folder, new_project, open},
         },
     };
@@ -96,11 +97,20 @@ mod tests {
                 "Set the outlier threshold to 3",
                 "Plot",
                 Status::Active,
+                "",
+                Pin::No,
             )
             .await
             .unwrap();
         library
-            .save_checkpoint(research, "", "Compare the two charts", Status::Active)
+            .save_checkpoint(
+                research,
+                "",
+                "Compare the two charts",
+                Status::Active,
+                "",
+                Pin::No,
+            )
             .await
             .unwrap();
         for project in [notes, thesis] {

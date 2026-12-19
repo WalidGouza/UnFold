@@ -145,6 +145,9 @@ section, article, dialog { min-width: 0; padding: 24px; background: var(--panel)
 .hero .lucide-play { width: 14px; }
 .hero .state { padding: 5px 10px; background: var(--panel); border-radius: 30px; }
 .hero .flex small { flex-basis: 100%; }
+/* An active project's dot glows in the banner; its halo breathes when motion is allowed. */
+.hero [data-status="active"] i { position: relative; z-index: 0; box-shadow: 0 0 6px 1px color-mix(in srgb, var(--active) 70%, transparent); }
+.hero [data-status="active"] i::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; background: var(--active); opacity: 0.35; transform: scale(1.8); }
 
 .scene0 { --c: #5956ed; --paper: #ebefff; --sky: #191b42; }
 .scene1 { --c: #14ab88; --paper: #e1f6ed; --sky: #0b2a32; }
@@ -228,6 +231,24 @@ section.line code { min-width: 110px; }
 .columns .line p { margin: 0; }
 .pin { padding: 18px; font-weight: 550; background: var(--tint); border-radius: 15px; }
 .pin small { display: flex; align-items: center; gap: 11px; margin-bottom: 6px; font-size: 14px; }
+.pin .line { font-weight: 450; color: var(--sub); }
+.decision { padding: 14px 18px; border: 1px solid var(--line); border-radius: 15px; }
+.decision + .decision { margin-top: 10px; }
+.decision small { display: flex; align-items: center; gap: 11px; font-size: 14px; color: var(--accent); }
+.decision .link { margin-left: auto; padding: 0; height: auto; color: var(--sub); background: none; font-size: 13px; }
+.decision .link:hover { color: var(--text); text-decoration: underline; }
+.decision p { margin: 8px 0; }
+.filters input { flex: 1; min-width: 0; }
+.filters button { flex: none; }
+section.pinned { margin-top: 30px; padding: 0; background: none; border: 0; box-shadow: none; }
+.pinned h2 { margin: 0 0 14px; }
+.pinned ol { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin: 0 0 30px; padding: 0; list-style: none; }
+.pinned li { display: flex; align-items: center; gap: 6px; padding: 10px 10px 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+.pinned .card { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 12px; flex: 1; min-width: 0; padding: 0; text-align: left; background: none; }
+.pinned .badge { grid-row: span 2; transform: scale(0.62); transform-origin: left; margin-right: -20px; }
+.pinned .card b, .pinned .snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinned .snippet { font-size: 13px; color: var(--sub); }
+.pinned [aria-disabled="true"] { opacity: 0.35; cursor: default; }
 details { padding: 15px 0; border-bottom: 1px solid var(--line); }
 details:last-child { border: none; }
 summary { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; font-weight: 540; }
@@ -379,6 +400,8 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
   .badge span { transition: transform 0.36s var(--ease); }
   .card:hover .badge span { transform: perspective(115px) rotateX(-24deg); }
   .actions [aria-pressed="true"] svg { animation: star 0.4s var(--ease); }
+  .hero [data-status="active"] i::after { animation: breathe 2.6s ease-in-out infinite alternate; }
+  @keyframes breathe { from { opacity: 0.5; transform: scale(1.2); } to { opacity: 0.1; transform: scale(2.6); } }
   dialog[open], .popup { animation: pop 0.27s var(--ease); }
   dialog[open]::backdrop { animation: fade 0.22s; }
   details[open] p { animation: arrive 0.23s var(--ease); }

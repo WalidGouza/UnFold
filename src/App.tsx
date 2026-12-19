@@ -15,7 +15,7 @@ import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
-import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
+import { ProjectDialog, RemoveProjectDialog, ReplacePinDialog } from "./ProjectDialogs";
 import { QuickSwitch } from "./QuickSwitch";
 import { SettingsPage } from "./Settings";
 import type { ProjectActions } from "./ProjectTools";
@@ -28,7 +28,8 @@ type OpenDialog =
   | { kind: "project"; project?: Project }
   | { kind: "remove"; project: Project }
   | { kind: "categories" }
-  | { kind: "wrapUp"; initial: Draft };
+  | { kind: "pins"; project: Project }
+  | { kind: "wrapUp"; initial: Draft; hasPinned: boolean };
 
 const navigation = [
   { view: "library", label: "Library", Icon: LayoutGrid },
@@ -41,6 +42,8 @@ export type Launch = { profileId: number | null; items: LaunchItem[] };
 
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
+  /** The Pinned strip, in its manual order. */
+  const pinned = (projects ?? []).filter(({ pin }) => pin !== null).sort((a, b) => a.pin! - b.pin!);
   const [categories, setCategories] = useState<Category[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
@@ -285,6 +288,12 @@ export function App() {
     onResume: ({ id }, profileId) => resume(id, profileId),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
+    onPin: (project) => {
+      const ids = pinned.map(({ id }) => id);
+      if (project.pin) saveThenReload(() => api.setPins(ids.filter((id) => id !== project.id)), "Unpinned");
+      else if (ids.length < 3) saveThenReload(() => api.setPins([...ids, project.id]), "Pinned");
+      else setDialog({ kind: "pins", project });
+    },
     onArchive: ({ id, archived }) =>
       saveThenReload(() => api.setArchived(id, !archived), archived ? "Project restored" : "Project archived"),
     onEdit: (project) => setDialog({ kind: "project", project }),
@@ -447,11 +456,14 @@ export function App() {
               })
             }
             onBack={showLibrary}
-            onWrapUp={(checkpoint) => {
+            onWrapUp={(checkpoint, hasPinned) => {
               const { progress, nextStep } = checkpoint ?? project;
+              // A decision is carried over only from the checkpoint being reused.
+              const decision = checkpoint?.decision ?? "";
               setDialog({
                 kind: "wrapUp",
-                initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status },
+                hasPinned,
+                initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status, decision, pin: "no" },
               });
             }}
           />
@@ -467,6 +479,15 @@ export function App() {
               onQuery={(change) => setQuery({ ...query, ...change })}
               onLayout={(layout) => saveSettings({ ...settings, layout })}
               onNew={() => setDialog({ kind: "project" })}
+              pinned={pinned}
+              onMovePin={(project, by) => {
+                const ids = pinned.map(({ id }) => id);
+                const from = ids.indexOf(project.id);
+                const to = from + by;
+                if (to < 0 || to >= ids.length) return;
+                [ids[from], ids[to]] = [ids[to], ids[from]];
+                saveThenReload(() => api.setPins(ids));
+              }}
             />
           )
         )}
@@ -512,6 +533,14 @@ export function App() {
           }}
         />
       )}
+      {dialog?.kind === "pins" && (
+        <ReplacePinDialog
+          project={dialog.project}
+          pinned={pinned}
+          onClose={() => setDialog(null)}
+          onSaved={() => closeDialogAnd(reload, "Pinned")}
+        />
+      )}
       {dialog?.kind === "categories" && (
         <CategoriesDialog
           categories={categories}
@@ -527,6 +556,7 @@ export function App() {
         <WrapUpDialog
           project={project}
           initial={dialog.initial}
+          hasPinned={dialog.hasPinned}
           onClose={() => setDialog(null)}
           onSaved={() => closeDialogAnd(reload, "Checkpoint saved")}
         />

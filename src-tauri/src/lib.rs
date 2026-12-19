@@ -12,7 +12,7 @@ use std::{
 
 use error::Result;
 use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
-use library::{Category, CategoryEdit, Checkpoint, Library, Project, ProjectForm, Status};
+use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use settings::{BackupSummary, Settings};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
@@ -88,10 +88,26 @@ async fn save_checkpoint(
     progress: String,
     next_step: String,
     status: Status,
+    decision: String,
+    pin: Pin,
 ) -> Result<()> {
     library
-        .save_checkpoint(project_id, &progress, &next_step, status)
+        .save_checkpoint(project_id, &progress, &next_step, status, &decision, pin)
         .await
+}
+
+#[tauri::command]
+async fn set_pins(library: State<'_, Library>, project_ids: Vec<i64>) -> Result<()> {
+    library.set_pins(&project_ids).await
+}
+
+#[tauri::command]
+async fn set_decision_pinned(
+    library: State<'_, Library>,
+    checkpoint_id: i64,
+    pinned: bool,
+) -> Result<()> {
+    library.set_decision_pinned(checkpoint_id, pinned).await
 }
 
 #[tauri::command]
@@ -365,6 +381,8 @@ pub fn run() {
             create_project,
             update_project,
             set_favorite,
+            set_pins,
+            set_decision_pinned,
             set_archived,
             remove_project,
             list_checkpoints,

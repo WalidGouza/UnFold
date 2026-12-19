@@ -1,4 +1,4 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, FolderOpen, History, NotebookPen, Paperclip, Plus, Rocket, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Checkpoint, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
@@ -36,16 +36,20 @@ type Props = {
   /** Where a Quick Switch result was found, to show once it has loaded. */
   target?: { kind: string; id: number | null } | null;
   /** Without a checkpoint, the draft starts from the latest values. */
-  onWrapUp: (checkpoint?: Checkpoint) => void;
+  onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
 };
 
 export function Workspace(props: Props) {
-  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onWrapUp } = props;
+  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   /** A profile picked for the next launch only. */
   const [chosenId, setChosenId] = useState<number>();
+  const [historyText, setHistoryText] = useState("");
+  const [decisionsOnly, setDecisionsOnly] = useState(false);
+  /** What to unfold or focus once it is in the page. */
+  const [goal, setGoal] = useState<{ kind: string; id: number | null } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => heading.current!.focus({ preventScroll: true }), []);
@@ -65,19 +69,44 @@ export function Workspace(props: Props) {
     (gear ?? heading.current!).focus({ preventScroll: true });
   }, [setup]);
 
-  // A search result opens at its source: the checkpoint unfolds, a resource or profile takes focus.
-  const shown = useRef<object | null>(null);
+  // A search result or a pinned decision opens at its source: the checkpoint unfolds, a resource or profile takes focus.
   useEffect(() => {
-    const { target } = props;
-    if (!target || target === shown.current || target.id === null) return;
-    const checkpoint = target.kind === "note" || target.kind === "nextStep";
-    const element = document.getElementById(`${checkpoint ? "checkpoint" : target.kind}-${target.id}`);
+    if (props.target) reveal(props.target);
+  }, [props.target]);
+  useEffect(() => {
+    if (!goal || goal.id === null) return;
+    const checkpoint = ["note", "nextStep", "decision"].includes(goal.kind);
+    const element = document.getElementById(`${checkpoint ? "checkpoint" : goal.kind}-${goal.id}`);
     if (!element) return;
-    shown.current = target;
+    setGoal(null);
     if (element instanceof HTMLDetailsElement) element.open = true;
     element.scrollIntoView?.({ block: "center" });
     (element.querySelector<HTMLElement>("summary") ?? element).focus({ preventScroll: true });
-  }, [props.target, checkpoints, setup]);
+  }, [goal, checkpoints, setup, historyText, decisionsOnly]);
+
+  /** The history filters could hide it, so they are cleared first. */
+  function reveal(target: { kind: string; id: number | null }) {
+    setHistoryText("");
+    setDecisionsOnly(false);
+    setGoal(target);
+  }
+
+  const pinnedDecisions = checkpoints.filter(({ decisionPinned }) => decisionPinned);
+  const decisions = pinnedDecisions.length ? pinnedDecisions : checkpoints.filter(({ decision }) => decision).slice(0, 1);
+  const wrapUp = (checkpoint?: Checkpoint) => props.onWrapUp(checkpoint, pinnedDecisions.length > 0);
+  const needle = historyText.trim().toLowerCase();
+  const history = checkpoints.filter(
+    ({ progress, nextStep, decision }) =>
+      (!decisionsOnly || decision) && [progress, nextStep, decision].join("\n").toLowerCase().includes(needle),
+  );
+
+  /** Pinning changes no checkpoint text and no activity. */
+  const pinDecision = (checkpoint: Checkpoint, pinned: boolean) =>
+    run(async () => {
+      await api.setDecisionPinned(checkpoint.id, pinned);
+      setCheckpoints(await api.listCheckpoints(project.id));
+      notify(pinned ? "Decision pinned" : "Decision unpinned");
+    }, project.id);
 
   // Once something was launched, Resume goes back to the default.
   useEffect(() => {
@@ -123,7 +152,7 @@ export function Workspace(props: Props) {
         </button>
         <ProjectTools project={project} actions={actions} />
         {!project.archived && (
-          <button onClick={() => onWrapUp()}>
+          <button onClick={() => wrapUp()}>
             <Check />
             Wrap up
           </button>
@@ -164,7 +193,6 @@ export function Workspace(props: Props) {
                 ))}
               </select>
             )}
-            {!project.nextStep && <button onClick={() => onWrapUp()}>Add next step</button>}
             <small>{explain()}</small>
           </>
         )}
@@ -210,18 +238,40 @@ export function Workspace(props: Props) {
             <NotebookPen aria-hidden />
             Where I left off
           </h2>
+          <div className="pin">
+            <small>
+              <CircleArrowRight aria-hidden />
+              Next step
+            </small>
+            {project.nextStep || (
+              <span className="line">
+                No next step saved
+                {!project.archived && <button onClick={() => wrapUp()}>Edit next step</button>}
+              </span>
+            )}
+          </div>
           <p>{project.progress || "No progress note yet."}</p>
-          {project.nextStep && (
-            <div className="pin">
+          {decisions.map((checkpoint) => (
+            <div key={checkpoint.id} className="decision">
               <small>
-                <CircleArrowRight aria-hidden />
-                Next step
+                <Scale aria-hidden />
+                {checkpoint.decisionPinned ? "Pinned decision" : "Latest decision"}
+                <button
+                  className="link"
+                  title="Show its checkpoint"
+                  onClick={() => reveal({ kind: "decision", id: checkpoint.id })}
+                >
+                  <Time at={checkpoint.createdAt} />
+                </button>
               </small>
-              {project.nextStep}
+              <p>{checkpoint.decision}</p>
+              {!project.archived && checkpoint.decisionPinned && (
+                <button onClick={() => pinDecision(checkpoint, false)}>Unpin</button>
+              )}
             </div>
-          )}
+          ))}
           {!project.archived && (
-            <button className="add" onClick={() => onWrapUp()}>
+            <button className="add" onClick={() => wrapUp()}>
               <Plus />
               Add checkpoint
             </button>
@@ -288,14 +338,45 @@ export function Workspace(props: Props) {
             Checkpoint history
           </h2>
           {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
-          {checkpoints.map((checkpoint) => (
+          {checkpoints.length > 0 && (
+            <div className="line filters">
+              <input
+                type="search"
+                aria-label="Filter history"
+                placeholder="Filter history"
+                value={historyText}
+                onChange={(e) => setHistoryText(e.target.value)}
+              />
+              <button
+                aria-pressed={decisionsOnly}
+                className={decisionsOnly ? "on" : ""}
+                onClick={() => setDecisionsOnly(!decisionsOnly)}
+              >
+                <Scale />
+                Decisions
+              </button>
+            </div>
+          )}
+          {checkpoints.length > 0 && history.length === 0 && <p>No checkpoints match.</p>}
+          {history.map((checkpoint) => (
             <details key={checkpoint.id} id={`checkpoint-${checkpoint.id}`}>
               <summary>
                 <Time at={checkpoint.createdAt} />
               </summary>
               {checkpoint.progress && <p>{checkpoint.progress}</p>}
               <p>Next step · {checkpoint.nextStep || "None"}</p>
-              {!project.archived && <button onClick={() => onWrapUp(checkpoint)}>Reuse as draft</button>}
+              {checkpoint.decision && <p>Decision · {checkpoint.decision}</p>}
+              {!project.archived && (
+                <div className="flex">
+                  <button onClick={() => wrapUp(checkpoint)}>Reuse as draft</button>
+                  {checkpoint.decision && (
+                    <button aria-pressed={checkpoint.decisionPinned} onClick={() => pinDecision(checkpoint, !checkpoint.decisionPinned)}>
+                      <Pin />
+                      {checkpoint.decisionPinned ? "Pinned" : "Pin decision"}
+                    </button>
+                  )}
+                </div>
+              )}
             </details>
           ))}
         </section>

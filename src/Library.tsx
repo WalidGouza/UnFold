@@ -1,4 +1,4 @@
-import { LayoutGrid, List, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, LayoutGrid, List, PinOff, Plus } from "lucide-react";
 import { type Project, type Status, statuses } from "./api";
 import { FolderBadge } from "./Cover";
 import { Hero } from "./Hero";
@@ -51,6 +51,9 @@ type Props = {
   onQuery: (change: Partial<Query>) => void;
   onLayout: (layout: "grid" | "list") => void;
   onNew: () => void;
+  /** Pinned projects in their manual order. */
+  pinned: Project[];
+  onMovePin: (project: Project, by: -1 | 1) => void;
 };
 
 export function Library(props: Props) {
@@ -71,6 +74,45 @@ export function Library(props: Props) {
           <ResumeButton project={latest} actions={actions} resuming={resuming} />
           <button onClick={() => actions.onOpen(latest)}>View workspace</button>
         </Hero>
+      )}
+
+      {query.view === "library" && !filtered && props.pinned.length > 0 && (
+        <section className="pinned" aria-labelledby="pinned">
+          <h2 id="pinned">Pinned</h2>
+          <ol>
+            {props.pinned.map((project, index) => (
+              <li key={project.id}>
+                <button className="card" title="Open workspace" onClick={() => actions.onOpen(project)}>
+                  <FolderBadge cover={project.cover} />
+                  <b>{project.name}</b>{" "}
+                  <span className="snippet">{project.nextStep || project.progress || "No checkpoint yet"}</span>
+                </button>
+                <div className="tools">
+                  {/* aria-disabled keeps focus on a button that reaches the end. */}
+                  <button
+                    title="Move earlier"
+                    aria-label={`Move ${project.name} earlier`}
+                    aria-disabled={index === 0}
+                    onClick={() => props.onMovePin(project, -1)}
+                  >
+                    <ChevronLeft />
+                  </button>
+                  <button
+                    title="Move later"
+                    aria-label={`Move ${project.name} later`}
+                    aria-disabled={index === props.pinned.length - 1}
+                    onClick={() => props.onMovePin(project, 1)}
+                  >
+                    <ChevronRight />
+                  </button>
+                  <button title="Unpin" aria-label={`Unpin ${project.name}`} onClick={() => actions.onPin(project)}>
+                    <PinOff />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
 
       <div className="line">
