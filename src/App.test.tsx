@@ -856,3 +856,31 @@ test("banner lighting follows the clock's four periods", () => {
     "night",
   ]);
 });
+
+test("profiles can be exported and imported, and a bad file says why", async () => {
+  setup = {
+    resources: [],
+    profiles: [{ id: 1, name: "Reading", isDefault: true, actions: [link(1, "Course page")] }],
+  };
+  commands.export_profile = () => "D:\\Shared\\Reading launch profile.json";
+  commands.import_profile = () => {
+    throw { kind: "invalid", message: "This profile can't be imported. This file isn't an UnFold launch profile. Nothing was added." };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Manage launch profiles" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Manage launch profiles" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Export Reading" }));
+  await dialog.findByText("Reading exported");
+  expect(calls("export_profile")[0][1]).toEqual({ projectId: 1, profileId: 1, name: "Reading" });
+
+  await userEvent.click(dialog.getByRole("button", { name: "Import profile" }));
+  await dialog.findByText(/isn't an UnFold launch profile/);
+
+  commands.import_profile = () => "Reading 2";
+  const loads = calls("get_setup").length;
+  await userEvent.click(dialog.getByRole("button", { name: "Import profile" }));
+  await dialog.findByText(/Reading 2 imported/);
+  await waitFor(() => expect(calls("get_setup").length).toBe(loads + 1));
+  expect(calls("resume_project")).toEqual([]);
+});

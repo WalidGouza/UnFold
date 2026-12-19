@@ -69,7 +69,7 @@ pub struct Profile {
     pub id: i64,
     pub name: String,
     pub is_default: bool,
-    /// Came from a backup and hasn't run since: its actions need a look first.
+    /// Came from a backup or a shared file and hasn't run since: its actions need a look first.
     #[serde(skip)]
     restored: bool,
     /// Without actions, the profile can't be launched or be the default.
@@ -134,6 +134,18 @@ pub struct LaunchItem {
     pub message: Option<String>,
     /// Set when the command still needs the user's approval.
     pub command: Option<Command>,
+}
+
+const PROFILE_FORMAT: &str = "UnFold launch profile";
+const PROFILE_VERSION: u32 = 1;
+
+/// A profile as a file to share. Approvals stay behind, and resources travel as plain actions.
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedProfile {
+    format: String,
+    version: u32,
+    name: String,
+    actions: Vec<Item>,
 }
 
 /// A target that passed its checks, ready to hand to Windows.
@@ -370,6 +382,112 @@ impl Library {
         Ok(())
     }
 
+    /// Writes the profile to `file`, without approvals. Paths inside the project stay relative.
+    pub async fn export_profile(
+        &self,
+        project_id: i64,
+        profile_id: i64,
+        file: &Path,
+    ) -> Result<()> {
+        let profile = self
+            .setup(project_id)
+            .await?
+            .profiles
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+            .ok_or(AppError::Invalid("This profile no longer exists."))?;
+        let shared = SharedProfile {
+            format: PROFILE_FORMAT.into(),
+            version: PROFILE_VERSION,
+            name: profile.name,
+            actions: profile
+                .actions
+                .into_iter()
+                .map(|action| action.item)
+                .collect(),
+        };
+        let text = serde_json::to_vec_pretty(&shared).expect("values always serialize");
+        fs::write(file, text)?;
+        Ok(())
+    }
+
+    /// Adds a profile from a shared file and gives back its name. Nothing in it is approved,
+    /// and it comes back for review before it first runs. A target this computer lacks is kept
+    /// so the review can show it for repair.
+    pub async fn import_profile(&self, project_id: i64, file: &Path) -> Result<String> {
+        let root = self.active_root(project_id).await?;
+        let root = Path::new(&root);
+        let invalid = |reason: String| AppError::ProfileFile(reason);
+        let shared: SharedProfile = fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(|shared: &SharedProfile| shared.format == PROFILE_FORMAT)
+            .ok_or_else(|| invalid("This file isn't an UnFold launch profile.".into()))?;
+        if shared.version > PROFILE_VERSION {
+            return Err(invalid("It comes from a newer version of UnFold.".into()));
+        }
+        if shared.actions.is_empty() {
+            return Err(invalid("It has no actions.".into()));
+        }
+        let mut actions = Vec::new();
+        for (index, item) in shared.actions.into_iter().enumerate() {
+            let item = cleaned(root, item).and_then(|item| match resolve(root, &item) {
+                Ok(_) | Err(AppError::TargetMissing(_) | AppError::FolderMissing(_)) => Ok(item),
+                Err(error) => Err(error),
+            });
+            actions.push(item.map_err(|error| invalid(format!("Action {}: {error}", index + 1)))?);
+        }
+
+        let profiles = self.setup(project_id).await?.profiles;
+        let base = match shared.name.trim() {
+            "" => "Imported profile",
+            name => name,
+        };
+        let taken = |name: &str| {
+            let name = name.to_lowercase();
+            profiles
+                .iter()
+                .any(|other| other.name.to_lowercase() == name)
+        };
+        let name = (1..)
+            .map(|n| match n {
+                1 => base.to_string(),
+                n => format!("{base} {n}"),
+            })
+            .find(|name| !taken(name))
+            .expect("some number is free");
+        let is_default = profiles.iter().all(|other| other.actions.is_empty());
+
+        let mut tx = self.db.begin().await?;
+        let profile_id: i64 = sqlx::query_scalar(
+            "INSERT INTO profiles (project_id, name, is_default, restored) VALUES (?, ?, ?, 1)
+             RETURNING id",
+        )
+        .bind(project_id)
+        .bind(&name)
+        .bind(is_default)
+        .fetch_one(&mut *tx)
+        .await?;
+        for (position, item) in actions.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO actions (profile_id, position, name, kind, target, app, args, folder)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(profile_id)
+            .bind(position as i64)
+            .bind(&item.name)
+            .bind(item.kind)
+            .bind(&item.target)
+            .bind(&item.app)
+            .bind(&item.args)
+            .bind(&item.folder)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(name)
+    }
+
     /// Deleting the default leaves none, so Resume opens the folder until the user picks another.
     pub async fn delete_profile(&self, project_id: i64, profile_id: i64) -> Result<()> {
         self.active_root(project_id).await?;
@@ -385,7 +503,7 @@ impl Library {
     ///
     /// Every action is checked before the first one runs. If any is blocked, nothing opens and
     /// the list comes back for review, unless the user already chose to `run_available`.
-    /// A restored profile always comes back for review the first time.
+    /// A restored or imported profile always comes back for review the first time.
     pub async fn resume(
         &self,
         project_id: i64,
@@ -418,7 +536,8 @@ impl Library {
             let mut items: Vec<_> = checks.into_iter().map(|(item, _)| item).collect();
             if profile.restored {
                 for item in items.iter_mut().filter(|item| item.state == State::Ready) {
-                    item.message = Some("Restored from a backup. Check it before it runs.".into());
+                    item.message =
+                        Some("This came from a file. Check it before it first runs.".into());
                 }
             }
             return Ok(items);
@@ -735,7 +854,20 @@ fn web_link(text: &str) -> Result<String> {
 
 /// Cleans up what the user entered and checks it, unless it still says what was saved before.
 /// That exception lets someone rename an item while its drive is disconnected.
-fn checked(root: &Path, mut item: Item, previous: Option<&Item>) -> Result<Item> {
+fn checked(root: &Path, item: Item, previous: Option<&Item>) -> Result<Item> {
+    let item = cleaned(root, item)?;
+    let renamed = previous.map(|old| Item {
+        name: item.name.clone(),
+        ..old.clone()
+    });
+    if renamed.as_ref() != Some(&item) {
+        resolve(root, &item)?;
+    }
+    Ok(item)
+}
+
+/// Puts what the user entered in its stored form, without checking that the target exists.
+fn cleaned(root: &Path, mut item: Item) -> Result<Item> {
     item.name = item.name.trim().into();
     if item.name.is_empty() {
         return Err(AppError::Invalid("Enter a name."));
@@ -755,13 +887,6 @@ fn checked(root: &Path, mut item: Item, previous: Option<&Item>) -> Result<Item>
     } else {
         item.folder.clear();
         item.args.0.clear();
-    }
-    let renamed = previous.map(|old| Item {
-        name: item.name.clone(),
-        ..old.clone()
-    });
-    if renamed.as_ref() != Some(&item) {
-        resolve(root, &item)?;
     }
     Ok(item)
 }
@@ -1186,5 +1311,65 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_shared_profile_imports_unapproved_and_for_review() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let mut serve = action(Kind::Command, "site.exe");
+        serve.item.args.0 = vec!["--port".into(), "4000".into()];
+        let mut editor = action(Kind::Folder, ".");
+        editor.item.app = Some(bench.outside("editor.exe"));
+        let link = action(Kind::Link, "http://localhost:4000/");
+        let saved = bench.profile(None, "Dev", vec![serve, editor, link]).await;
+        let review = bench.resume(None, false).await.remove(0);
+        let command = review.command.unwrap();
+        library
+            .approve_command(project, saved.actions[0].id, command)
+            .await
+            .unwrap();
+
+        let file = bench.dir.path().join("Dev.json");
+        library
+            .export_profile(project, saved.id, &file)
+            .await
+            .unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("approved") && text.contains("\"target\": \"site.exe\""));
+        let missing = text.replace("editor.exe", "elsewhere.exe");
+        fs::write(&file, missing).unwrap();
+
+        assert_eq!(
+            library.import_profile(project, &file).await.unwrap(),
+            "Dev 2"
+        );
+        let profiles = library.setup(project).await.unwrap().profiles;
+        let imported = profiles.iter().find(|p| p.name == "Dev 2").unwrap();
+        assert!(!imported.is_default, "Dev stays the default");
+        let items = bench.resume(Some(imported.id), false).await;
+        assert_eq!(
+            states(&items),
+            [State::Blocked, State::Blocked, State::Ready]
+        );
+        assert!(items[0].command.is_some(), "approvals don't travel");
+        assert!(items[2].message.is_some());
+        assert!(
+            bench.requests().is_empty(),
+            "importing and reviewing open nothing"
+        );
+
+        let bad = [
+            "{}".to_string(),
+            text.replace("\"version\": 1", "\"version\": 2"),
+            text.replace("site.exe", &bench.outside("cmd.exe").replace('\\', "\\\\")),
+            text.replace("http://localhost:4000/", "file:///C:/Windows"),
+        ];
+        for content in bad {
+            fs::write(&file, content).unwrap();
+            let error = library.import_profile(project, &file).await.unwrap_err();
+            assert!(matches!(error, AppError::ProfileFile(_)), "{error}");
+        }
+        assert_eq!(library.setup(project).await.unwrap().profiles.len(), 2);
     }
 }

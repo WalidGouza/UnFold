@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp, Copy, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Download, GripVertical, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useState } from "react";
-import { type ActionForm, type Kind, type Profile, type Project, type Setup, api } from "./api";
+import { type ActionForm, type Kind, type Profile, type Project, type Setup, api, toAppError } from "./api";
 import { FormDialog } from "./Dialog";
 import { ItemFields, KindIcon, blankItem, isComplete, kinds, summary } from "./items";
 import { Field } from "./ui";
@@ -8,13 +8,26 @@ import { Field } from "./ui";
 export const countActions = (count: number) => (count === 1 ? "1 action" : `${count || "No"} actions`);
 
 type ListProps = {
+  project: Project;
   setup: Setup;
   onEdit: (profile?: Profile, copy?: boolean) => void;
   onRemove: (profile: Profile) => void;
   onClose: () => void;
+  onImported: (name: string) => void;
 };
 
-export function ProfilesDialog({ setup, onEdit, onRemove, onClose }: ListProps) {
+export function ProfilesDialog({ project, setup, onEdit, onRemove, onClose, onImported }: ListProps) {
+  // Shown here: the page's notices sit behind the dialog.
+  const [status, setStatus] = useState<{ text: string; failed?: boolean } | null>(null);
+  const share = async (action: () => Promise<string | null>, done: (result: string) => string) => {
+    setStatus(null);
+    try {
+      const result = await action();
+      if (result) setStatus({ text: done(result) });
+    } catch (error) {
+      setStatus({ text: toAppError(error).message, failed: true });
+    }
+  };
   return (
     <FormDialog
       title="Manage launch profiles"
@@ -49,6 +62,16 @@ export function ProfilesDialog({ setup, onEdit, onRemove, onClose }: ListProps) 
               </button>
               <button
                 type="button"
+                title="Export"
+                aria-label={`Export ${profile.name}`}
+                onClick={() =>
+                  share(() => api.exportProfile(project.id, profile.id, profile.name), () => `${profile.name} exported`)
+                }
+              >
+                <Upload />
+              </button>
+              <button
+                type="button"
                 title="Delete"
                 aria-label={`Delete ${profile.name}`}
                 onClick={() => onRemove(profile)}
@@ -59,10 +82,32 @@ export function ProfilesDialog({ setup, onEdit, onRemove, onClose }: ListProps) 
           </li>
         ))}
       </ul>
-      <button type="button" onClick={() => onEdit()}>
-        <Plus />
-        New profile
-      </button>
+      {status?.failed ? <div role="alert">{status.text}</div> : <p role="status">{status?.text}</p>}
+      <div className="flex">
+        <button type="button" onClick={() => onEdit()}>
+          <Plus />
+          New profile
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            share(
+              () => api.importProfile(project.id),
+              (name) => {
+                onImported(name);
+                return `${name} imported. It’s shown for review before it first runs.`;
+              },
+            )
+          }
+        >
+          <Download />
+          Import profile
+        </button>
+      </div>
+      <small>
+        An exported profile holds its actions, paths and commands, so others can import it. Your command approvals stay
+        here: whoever imports it approves them again.
+      </small>
     </FormDialog>
   );
 }

@@ -250,7 +250,19 @@ export function Workspace(props: Props) {
             </label>
           ))}
           {!project.archived && profiles.length === 0 && (
-            <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
+            <div className="flex">
+              <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
+              <button
+                onClick={() =>
+                  run(async () => {
+                    const name = await api.importProfile(project.id);
+                    if (name) changed(`${name} imported. It’s shown for review before it first runs.`, null);
+                  }, project.id)
+                }
+              >
+                Import profile
+              </button>
+            </div>
           )}
         </section>
         <section>
@@ -337,7 +349,9 @@ export function Workspace(props: Props) {
       )}
       {dialog?.kind === "profiles" && (
         <ProfilesDialog
+          project={project}
           setup={setup}
+          onImported={loadSetup}
           onEdit={(profile, copy) => setDialog({ kind: "profile", profile, copy, back: true })}
           onRemove={(profile) => setDialog({ kind: "removeProfile", profile })}
           onClose={() => setDialog(null)}

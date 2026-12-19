@@ -228,6 +228,53 @@ async fn export_backup(
     Ok(Some(file))
 }
 
+/// Asks where to save the profile. Gives back the file, or nothing if the user cancelled.
+#[tauri::command]
+async fn export_profile(
+    library: State<'_, Library>,
+    window: WebviewWindow,
+    project_id: i64,
+    profile_id: i64,
+    name: String,
+) -> Result<Option<String>> {
+    // Windows refuses these characters in file names.
+    let name: String = name
+        .chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
+        .collect();
+    let Some(file) = chooser(&window, None)
+        .add_filter("UnFold launch profile", &["json"])
+        .set_file_name(format!("{name} launch profile.json"))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    library
+        .export_profile(project_id, profile_id, Path::new(&file))
+        .await?;
+    Ok(Some(file))
+}
+
+/// Asks for a shared profile and adds it. Gives back its name, or nothing if the user cancelled.
+#[tauri::command]
+async fn import_profile(
+    library: State<'_, Library>,
+    window: WebviewWindow,
+    project_id: i64,
+) -> Result<Option<String>> {
+    let Some(file) = chooser(&window, None)
+        .add_filter("UnFold launch profile", &["json"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    Ok(Some(
+        library.import_profile(project_id, Path::new(&file)).await?,
+    ))
+}
+
 #[tauri::command]
 async fn pick_backup(window: WebviewWindow) -> Option<String> {
     let file = chooser(&window, None)
@@ -332,6 +379,8 @@ pub fn run() {
             export_backup,
             pick_backup,
             preview_backup,
+            export_profile,
+            import_profile,
             restore_backup
         ])
         .run(tauri::generate_context!())

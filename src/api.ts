@@ -142,6 +142,11 @@ export const api = {
     profileId: number | null,
     profile: { name: string; isDefault: boolean; actions: ActionForm[] },
   ) => invoke<void>("save_profile", { projectId, profileId, profile }),
+  /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
+  exportProfile: (projectId: number, profileId: number, name: string) =>
+    invoke<string | null>("export_profile", { projectId, profileId, name }),
+  /** Asks for a shared profile and adds it. Gives back its name, or nothing if the user cancelled. */
+  importProfile: (projectId: number) => invoke<string | null>("import_profile", { projectId }),
   deleteProfile: (projectId: number, profileId: number) => invoke<void>("delete_profile", { projectId, profileId }),
   previewRelink: (projectId: number, folder: string) =>
     invoke<Resource[]>("preview_relink", { projectId, folder }),
