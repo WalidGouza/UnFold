@@ -271,7 +271,7 @@ mod tests {
     use crate::{
         launch::{ActionForm, Item, Kind, ProfileForm, State},
         library::{
-            Status,
+            Pin, Status,
             tests::{FakePlatform, folder, new_project, open},
         },
     };
@@ -288,7 +288,14 @@ mod tests {
             .await
             .unwrap();
         library
-            .save_checkpoint(id, "Registration works", "Fix login", Status::Paused)
+            .save_checkpoint(
+                id,
+                "Registration works",
+                "Fix login",
+                Status::Paused,
+                "",
+                Pin::No,
+            )
             .await
             .unwrap();
         let settings = Settings {

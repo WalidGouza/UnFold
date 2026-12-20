@@ -18,12 +18,24 @@ export type Project = {
   cover: number;
   favorite: boolean;
   archived: boolean;
+  /** The user agreed to compare chosen files at each checkpoint. */
+  trackChanges: boolean;
   lastActivityAt: number;
+  /** Place in the Pinned strip, 1 to 3. */
+  pin: number | null;
   progress: string | null;
   nextStep: string | null;
 };
 
-export type Checkpoint = { id: number; progress: string; nextStep: string; createdAt: number };
+export type Checkpoint = {
+  id: number;
+  progress: string;
+  nextStep: string;
+  createdAt: number;
+  /** What was chosen and why. Empty when none was saved. */
+  decision: string;
+  decisionPinned: boolean;
+};
 
 export type ProjectForm = {
   name: string;
@@ -34,7 +46,10 @@ export type ProjectForm = {
   allowDuplicate: boolean;
 };
 
-export type Draft = { progress: string; nextStep: string; status: Status };
+/** `replace` pins the new decision and unpins the older ones, whose checkpoints stay as saved. */
+export type Pin = "no" | "add" | "replace";
+
+export type Draft = { progress: string; nextStep: string; status: Status; decision: string; pin: Pin };
 
 export type Kind = "file" | "folder" | "app" | "link" | "terminal" | "command";
 
@@ -48,7 +63,11 @@ export type Item = {
   folder: string;
 };
 
-export type Resource = Item & { id: number; problem: string | null };
+export type Resource = Item & { id: number; problem: string | null; tracked: boolean };
+
+/** Size and date only: the same values can't prove the content is the same. */
+export type Change = "metadataChanged" | "noMetadataChange" | "missing" | "unavailable" | "noBaseline";
+export type FileChange = { resourceId: number; name: string; change: Change };
 export type Action = Item & { id: number; resourceId: number | null };
 export type ActionForm = Item & { id: number | null; resourceId: number | null };
 export type Profile = { id: number; name: string; isDefault: boolean; actions: Action[] };
@@ -86,6 +105,17 @@ export const defaultSettings: Settings = {
 
 export type BackupSummary = { projects: number; checkpoints: number; resources: number; profiles: number };
 
+/** Where Quick Switch found the text. `sourceId` and `at` belong to that checkpoint, resource or profile. */
+export type Hit = {
+  projectId: number;
+  projectName: string;
+  archived: boolean;
+  kind: "project" | "nextStep" | "note" | "decision" | "resource" | "profile";
+  sourceId: number | null;
+  text: string;
+  at: number | null;
+};
+
 export type AppError =
   | { kind: "duplicate"; message: string; projectId: number; projectName: string }
   | {
@@ -109,6 +139,8 @@ export function toAppError(error: unknown): AppError {
 
 export const api = {
   listCategories: () => invoke<Category[]>("list_categories"),
+  /** Reads names, next steps, notes, resources and profiles saved in UnFold. Changes nothing. */
+  search: (text: string, archived: boolean) => invoke<Hit[]>("search", { text, archived }),
   saveCategories: (categories: { id: number | null; name: string }[]) =>
     invoke<void>("save_categories", { categories }),
   listProjects: () => invoke<Project[]>("list_projects"),
@@ -118,6 +150,10 @@ export const api = {
     invoke<void>("update_project", { projectId, project }),
   setFavorite: (projectId: number, favorite: boolean) => invoke<void>("set_favorite", { projectId, favorite }),
   setArchived: (projectId: number, archived: boolean) => invoke<void>("set_archived", { projectId, archived }),
+  /** The whole Pinned strip, in order. */
+  setPins: (projectIds: number[]) => invoke<void>("set_pins", { projectIds }),
+  setDecisionPinned: (checkpointId: number, pinned: boolean) =>
+    invoke<void>("set_decision_pinned", { checkpointId, pinned }),
   removeProject: (projectId: number) => invoke<void>("remove_project", { projectId }),
   listCheckpoints: (projectId: number) => invoke<Checkpoint[]>("list_checkpoints", { projectId }),
   saveCheckpoint: (projectId: number, draft: Draft) =>
@@ -132,6 +168,11 @@ export const api = {
   approveCommand: (projectId: number, actionId: number, seen: Command) =>
     invoke<void>("approve_command", { projectId, actionId, seen }),
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
+  setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
+  setResourceTracked: (projectId: number, resourceId: number, tracked: boolean) =>
+    invoke<void>("set_resource_tracked", { projectId, resourceId, tracked }),
+  /** Reads the size and date of the tracked files only. Never moves the baseline. */
+  checkChanges: (projectId: number) => invoke<FileChange[]>("check_changes", { projectId }),
   saveResource: (projectId: number, resourceId: number | null, item: Item) =>
     invoke<void>("save_resource", { projectId, resourceId, item }),
   removeResource: (projectId: number, resourceId: number, replacement: number | null, removeActions: boolean) =>
@@ -142,6 +183,11 @@ export const api = {
     profileId: number | null,
     profile: { name: string; isDefault: boolean; actions: ActionForm[] },
   ) => invoke<void>("save_profile", { projectId, profileId, profile }),
+  /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
+  exportProfile: (projectId: number, profileId: number, name: string) =>
+    invoke<string | null>("export_profile", { projectId, profileId, name }),
+  /** Asks for a shared profile and adds it. Gives back its name, or nothing if the user cancelled. */
+  importProfile: (projectId: number) => invoke<string | null>("import_profile", { projectId }),
   deleteProfile: (projectId: number, profileId: number) => invoke<void>("delete_profile", { projectId, profileId }),
   previewRelink: (projectId: number, folder: string) =>
     invoke<Resource[]>("preview_relink", { projectId, folder }),

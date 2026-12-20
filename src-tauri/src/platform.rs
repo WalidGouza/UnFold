@@ -1,8 +1,8 @@
 //! Everything that talks to the operating system. Tests swap in a fake, so they never open a window.
 
-use std::{io, os::windows::process::CommandExt, path::Path, process};
+use std::{fs, io, os::windows::process::CommandExt, path::Path, process, time::UNIX_EPOCH};
 
-use crate::{launch::Command, settings::Terminal};
+use crate::{changes::Stamp, launch::Command, settings::Terminal};
 
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 
@@ -13,6 +13,29 @@ pub trait Platform: Send + Sync {
     fn open(&self, target: &str) -> io::Result<()>;
     /// Starts a program without waiting for it to finish.
     fn start(&self, command: &Command) -> io::Result<()>;
+    /// Reads one file's size and date, never its contents.
+    fn stamp(&self, file: &Path) -> Stamp;
+}
+
+pub fn read_stamp(file: &Path) -> Stamp {
+    match fs::metadata(file) {
+        Ok(metadata) if metadata.is_file() => {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+            Stamp::Found {
+                modified: modified.map_or(0, |at| at.as_millis() as i64),
+                size: metadata.len() as i64,
+            }
+        }
+        // Something else took the file's place.
+        Ok(_) => Stamp::Missing,
+        // Windows error 2: the file is gone from a folder that is still there. Error 3 and the
+        // others mean the folder or drive can't be reached, which doesn't say the file is gone.
+        Err(error) if error.raw_os_error() == Some(2) => Stamp::Missing,
+        Err(_) => Stamp::Unavailable,
+    }
 }
 
 pub struct Windows;
@@ -55,5 +78,9 @@ impl Platform for Windows {
             .creation_flags(CREATE_NEW_CONSOLE)
             .spawn()
             .map(drop)
+    }
+
+    fn stamp(&self, file: &Path) -> Stamp {
+        read_stamp(file)
     }
 }

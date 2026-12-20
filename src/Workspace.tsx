@@ -1,6 +1,6 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, FolderOpen, History, NotebookPen, Paperclip, Plus, Rocket, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Checkpoint, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
@@ -18,6 +18,14 @@ type OpenDialog =
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
   | { kind: "removeProfile"; profile: Profile };
 
+const changeText: Record<Change, [string, string]> = {
+  metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
+  noMetadataChange: ["No metadata change", "Same size and date as at the last checkpoint."],
+  missing: ["Missing", "It's no longer in its folder."],
+  unavailable: ["Unavailable", "Its folder or drive can't be reached."],
+  noBaseline: ["No baseline", "Save a checkpoint to compare from there."],
+};
+
 type Props = {
   project: Project;
   backLabel: string;
@@ -33,17 +41,25 @@ type Props = {
   notify: (text: string) => void;
   onCopyPath: () => void;
   onBack: () => void;
+  /** Where a Quick Switch result was found, to show once it has loaded. */
+  target?: { kind: string; id: number | null } | null;
   /** Without a checkpoint, the draft starts from the latest values. */
-  onWrapUp: (checkpoint?: Checkpoint) => void;
+  onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
 };
 
 export function Workspace(props: Props) {
-  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onWrapUp } = props;
+  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   /** A profile picked for the next launch only. */
   const [chosenId, setChosenId] = useState<number>();
+  const [historyText, setHistoryText] = useState("");
+  /** The last on-demand check. A new checkpoint or setup makes it stale. */
+  const [changes, setChanges] = useState<FileChange[] | null>(null);
+  const [decisionsOnly, setDecisionsOnly] = useState(false);
+  /** What to unfold or focus once it is in the page. */
+  const [goal, setGoal] = useState<{ kind: string; id: number | null } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => heading.current!.focus({ preventScroll: true }), []);
@@ -62,6 +78,47 @@ export function Workspace(props: Props) {
     const gear = document.querySelector<HTMLElement>('[aria-label="Manage launch profiles"]');
     (gear ?? heading.current!).focus({ preventScroll: true });
   }, [setup]);
+
+  // A search result or a pinned decision opens at its source: the checkpoint unfolds, a resource or profile takes focus.
+  useEffect(() => {
+    if (props.target) reveal(props.target);
+  }, [props.target]);
+  useEffect(() => {
+    if (!goal || goal.id === null) return;
+    const checkpoint = ["note", "nextStep", "decision"].includes(goal.kind);
+    const element = document.getElementById(`${checkpoint ? "checkpoint" : goal.kind}-${goal.id}`);
+    if (!element) return;
+    setGoal(null);
+    if (element instanceof HTMLDetailsElement) element.open = true;
+    element.scrollIntoView?.({ block: "center" });
+    (element.querySelector<HTMLElement>("summary") ?? element).focus({ preventScroll: true });
+  }, [goal, checkpoints, setup, historyText, decisionsOnly]);
+
+  /** The history filters could hide it, so they are cleared first. */
+  function reveal(target: { kind: string; id: number | null }) {
+    setHistoryText("");
+    setDecisionsOnly(false);
+    setGoal(target);
+  }
+
+  const pinnedDecisions = checkpoints.filter(({ decisionPinned }) => decisionPinned);
+  const decisions = pinnedDecisions.length ? pinnedDecisions : checkpoints.filter(({ decision }) => decision).slice(0, 1);
+  const wrapUp = (checkpoint?: Checkpoint) => props.onWrapUp(checkpoint, pinnedDecisions.length > 0);
+  const needle = historyText.trim().toLowerCase();
+  const history = checkpoints.filter(
+    ({ progress, nextStep, decision }) =>
+      (!decisionsOnly || decision) && [progress, nextStep, decision].join("\n").toLowerCase().includes(needle),
+  );
+
+  /** Pinning changes no checkpoint text and no activity. */
+  const pinDecision = (checkpoint: Checkpoint, pinned: boolean) =>
+    run(async () => {
+      await api.setDecisionPinned(checkpoint.id, pinned);
+      setCheckpoints(await api.listCheckpoints(project.id));
+      notify(pinned ? "Decision pinned" : "Decision unpinned");
+    }, project.id);
+
+  useEffect(() => setChanges(null), [setup, project.lastActivityAt, project.trackChanges]);
 
   // Once something was launched, Resume goes back to the default.
   useEffect(() => {
@@ -107,7 +164,7 @@ export function Workspace(props: Props) {
         </button>
         <ProjectTools project={project} actions={actions} />
         {!project.archived && (
-          <button onClick={() => onWrapUp()}>
+          <button onClick={() => wrapUp()}>
             <Check />
             Wrap up
           </button>
@@ -148,7 +205,6 @@ export function Workspace(props: Props) {
                 ))}
               </select>
             )}
-            {!project.nextStep && <button onClick={() => onWrapUp()}>Add next step</button>}
             <small>{explain()}</small>
           </>
         )}
@@ -194,18 +250,40 @@ export function Workspace(props: Props) {
             <NotebookPen aria-hidden />
             Where I left off
           </h2>
+          <div className="pin">
+            <small>
+              <CircleArrowRight aria-hidden />
+              Next step
+            </small>
+            {project.nextStep || (
+              <span className="line">
+                No next step saved
+                {!project.archived && <button onClick={() => wrapUp()}>Edit next step</button>}
+              </span>
+            )}
+          </div>
           <p>{project.progress || "No progress note yet."}</p>
-          {project.nextStep && (
-            <div className="pin">
+          {decisions.map((checkpoint) => (
+            <div key={checkpoint.id} className="decision">
               <small>
-                <CircleArrowRight aria-hidden />
-                Next step
+                <Scale aria-hidden />
+                {checkpoint.decisionPinned ? "Pinned decision" : "Latest decision"}
+                <button
+                  className="link"
+                  title="Show its checkpoint"
+                  onClick={() => reveal({ kind: "decision", id: checkpoint.id })}
+                >
+                  <Time at={checkpoint.createdAt} />
+                </button>
               </small>
-              {project.nextStep}
+              <p>{checkpoint.decision}</p>
+              {!project.archived && checkpoint.decisionPinned && (
+                <button onClick={() => pinDecision(checkpoint, false)}>Unpin</button>
+              )}
             </div>
-          )}
+          ))}
           {!project.archived && (
-            <button className="add" onClick={() => onWrapUp()}>
+            <button className="add" onClick={() => wrapUp()}>
               <Plus />
               Add checkpoint
             </button>
@@ -231,6 +309,7 @@ export function Workspace(props: Props) {
           {profiles.map((profile) => (
             <label key={profile.id} className={profile === selected ? "choice active" : "choice"}>
               <input
+                id={`profile-${profile.id}`}
                 type="radio"
                 name="profile"
                 disabled={project.archived || !profile.actions.length}
@@ -250,7 +329,19 @@ export function Workspace(props: Props) {
             </label>
           ))}
           {!project.archived && profiles.length === 0 && (
-            <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
+            <div className="flex">
+              <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
+              <button
+                onClick={() =>
+                  run(async () => {
+                    const name = await api.importProfile(project.id);
+                    if (name) changed(`${name} imported. It’s shown for review before it first runs.`, null);
+                  }, project.id)
+                }
+              >
+                Import profile
+              </button>
+            </div>
           )}
         </section>
         <section>
@@ -259,14 +350,45 @@ export function Workspace(props: Props) {
             Checkpoint history
           </h2>
           {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
-          {checkpoints.map((checkpoint) => (
-            <details key={checkpoint.id}>
+          {checkpoints.length > 0 && (
+            <div className="line filters">
+              <input
+                type="search"
+                aria-label="Filter history"
+                placeholder="Filter history"
+                value={historyText}
+                onChange={(e) => setHistoryText(e.target.value)}
+              />
+              <button
+                aria-pressed={decisionsOnly}
+                className={decisionsOnly ? "on" : ""}
+                onClick={() => setDecisionsOnly(!decisionsOnly)}
+              >
+                <Scale />
+                Decisions
+              </button>
+            </div>
+          )}
+          {checkpoints.length > 0 && history.length === 0 && <p>No checkpoints match.</p>}
+          {history.map((checkpoint) => (
+            <details key={checkpoint.id} id={`checkpoint-${checkpoint.id}`}>
               <summary>
                 <Time at={checkpoint.createdAt} />
               </summary>
               {checkpoint.progress && <p>{checkpoint.progress}</p>}
               <p>Next step · {checkpoint.nextStep || "None"}</p>
-              {!project.archived && <button onClick={() => onWrapUp(checkpoint)}>Reuse as draft</button>}
+              {checkpoint.decision && <p>Decision · {checkpoint.decision}</p>}
+              {!project.archived && (
+                <div className="flex">
+                  <button onClick={() => wrapUp(checkpoint)}>Reuse as draft</button>
+                  {checkpoint.decision && (
+                    <button aria-pressed={checkpoint.decisionPinned} onClick={() => pinDecision(checkpoint, !checkpoint.decisionPinned)}>
+                      <Pin />
+                      {checkpoint.decisionPinned ? "Pinned" : "Pin decision"}
+                    </button>
+                  )}
+                </div>
+              )}
             </details>
           ))}
         </section>
@@ -285,7 +407,7 @@ export function Workspace(props: Props) {
           {resources.length === 0 && <p>Keep the files, folders, apps and links you need here.</p>}
           <ul className="rows">
             {resources.map((resource) => (
-              <li key={resource.id}>
+              <li key={resource.id} id={`resource-${resource.id}`} tabIndex={-1}>
                 <KindIcon kind={resource.kind} />
                 <span>
                   <b>{resource.name}</b>
@@ -293,6 +415,22 @@ export function Workspace(props: Props) {
                 </span>
                 {!project.archived && (
                   <div className="tools">
+                    {project.trackChanges && resource.kind === "file" && (
+                      <button
+                        title={resource.tracked ? "Stop comparing this file" : "Compare this file at each checkpoint"}
+                        aria-label={`Track changes of ${resource.name}`}
+                        aria-pressed={resource.tracked}
+                        className={resource.tracked ? "on" : ""}
+                        onClick={() =>
+                          run(async () => {
+                            await api.setResourceTracked(project.id, resource.id, !resource.tracked);
+                            setSetup(await api.getSetup(project.id));
+                          }, project.id)
+                        }
+                      >
+                        <Eye />
+                      </button>
+                    )}
                     <button
                       title="Open"
                       aria-label={`Open ${resource.name}`}
@@ -305,6 +443,46 @@ export function Workspace(props: Props) {
               </li>
             ))}
           </ul>
+          {!project.archived && (
+            <div className="changes">
+              <h3>Changes since the last checkpoint</h3>
+              {project.trackChanges ? (
+                <>
+                  {!resources.some(({ tracked }) => tracked) && (
+                    <p>Pick files with the eye button. Their size and date are kept with each checkpoint.</p>
+                  )}
+                  {changes && (
+                    <ul className="rows" aria-label="Changes since the last checkpoint">
+                      {changes.map(({ resourceId, name, change }) => (
+                        <li key={resourceId} className={change}>
+                          <span>
+                            <b>{name}</b>
+                            <small>{changeText[change][1]}</small>
+                          </span>
+                          <em>{changeText[change][0]}</em>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p role="status" className="sr-only">
+                    {changes && (changes.length === 1 ? "1 file checked" : `${changes.length} files checked`)}
+                  </p>
+                  <div className="flex">
+                    <button onClick={() => run(async () => setChanges(await api.checkChanges(project.id)), project.id)}>
+                      Check changes
+                    </button>
+                    <button onClick={() => actions.onTrack(project, false)}>Stop tracking</button>
+                  </div>
+                  <small>Same size and date can’t prove a file is unchanged. UnFold never reads what’s inside.</small>
+                </>
+              ) : (
+                <>
+                  <p>Compare the size and date of files you pick with your last checkpoint. Only those files are read, and never what’s inside.</p>
+                  <button onClick={() => actions.onTrack(project, true)}>Track file changes</button>
+                </>
+              )}
+            </div>
+          )}
         </section>
       </div>
 
@@ -337,7 +515,9 @@ export function Workspace(props: Props) {
       )}
       {dialog?.kind === "profiles" && (
         <ProfilesDialog
+          project={project}
           setup={setup}
+          onImported={loadSetup}
           onEdit={(profile, copy) => setDialog({ kind: "profile", profile, copy, back: true })}
           onRemove={(profile) => setDialog({ kind: "removeProfile", profile })}
           onClose={() => setDialog(null)}

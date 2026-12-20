@@ -1,7 +1,9 @@
+mod changes;
 mod error;
 mod launch;
 mod library;
 mod platform;
+mod search;
 mod settings;
 
 use std::{
@@ -11,7 +13,7 @@ use std::{
 
 use error::Result;
 use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
-use library::{Category, CategoryEdit, Checkpoint, Library, Project, ProjectForm, Status};
+use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use settings::{BackupSummary, Settings};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
@@ -26,6 +28,15 @@ async fn list_categories(library: State<'_, Library>) -> Result<Vec<Category>> {
 #[tauri::command]
 async fn save_categories(library: State<'_, Library>, categories: Vec<CategoryEdit>) -> Result<()> {
     library.save_categories(categories).await
+}
+
+#[tauri::command]
+async fn search(
+    library: State<'_, Library>,
+    text: String,
+    archived: bool,
+) -> Result<Vec<search::Hit>> {
+    library.search(&text, archived).await
 }
 
 #[tauri::command]
@@ -78,10 +89,51 @@ async fn save_checkpoint(
     progress: String,
     next_step: String,
     status: Status,
+    decision: String,
+    pin: Pin,
 ) -> Result<()> {
     library
-        .save_checkpoint(project_id, &progress, &next_step, status)
+        .save_checkpoint(project_id, &progress, &next_step, status, &decision, pin)
         .await
+}
+
+#[tauri::command]
+async fn set_tracking(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
+    library.set_tracking(project_id, on).await
+}
+
+#[tauri::command]
+async fn set_resource_tracked(
+    library: State<'_, Library>,
+    project_id: i64,
+    resource_id: i64,
+    tracked: bool,
+) -> Result<()> {
+    library
+        .set_resource_tracked(project_id, resource_id, tracked)
+        .await
+}
+
+#[tauri::command]
+async fn check_changes(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<Vec<changes::FileChange>> {
+    library.check_changes(project_id).await
+}
+
+#[tauri::command]
+async fn set_pins(library: State<'_, Library>, project_ids: Vec<i64>) -> Result<()> {
+    library.set_pins(&project_ids).await
+}
+
+#[tauri::command]
+async fn set_decision_pinned(
+    library: State<'_, Library>,
+    checkpoint_id: i64,
+    pinned: bool,
+) -> Result<()> {
+    library.set_decision_pinned(checkpoint_id, pinned).await
 }
 
 #[tauri::command]
@@ -228,6 +280,53 @@ async fn export_backup(
     Ok(Some(file))
 }
 
+/// Asks where to save the profile. Gives back the file, or nothing if the user cancelled.
+#[tauri::command]
+async fn export_profile(
+    library: State<'_, Library>,
+    window: WebviewWindow,
+    project_id: i64,
+    profile_id: i64,
+    name: String,
+) -> Result<Option<String>> {
+    // Windows refuses these characters in file names.
+    let name: String = name
+        .chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
+        .collect();
+    let Some(file) = chooser(&window, None)
+        .add_filter("UnFold launch profile", &["json"])
+        .set_file_name(format!("{name} launch profile.json"))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    library
+        .export_profile(project_id, profile_id, Path::new(&file))
+        .await?;
+    Ok(Some(file))
+}
+
+/// Asks for a shared profile and adds it. Gives back its name, or nothing if the user cancelled.
+#[tauri::command]
+async fn import_profile(
+    library: State<'_, Library>,
+    window: WebviewWindow,
+    project_id: i64,
+) -> Result<Option<String>> {
+    let Some(file) = chooser(&window, None)
+        .add_filter("UnFold launch profile", &["json"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    Ok(Some(
+        library.import_profile(project_id, Path::new(&file)).await?,
+    ))
+}
+
 #[tauri::command]
 async fn pick_backup(window: WebviewWindow) -> Option<String> {
     let file = chooser(&window, None)
@@ -308,6 +407,11 @@ pub fn run() {
             create_project,
             update_project,
             set_favorite,
+            set_pins,
+            set_tracking,
+            set_resource_tracked,
+            check_changes,
+            set_decision_pinned,
             set_archived,
             remove_project,
             list_checkpoints,
@@ -332,6 +436,9 @@ pub fn run() {
             export_backup,
             pick_backup,
             preview_backup,
+            search,
+            export_profile,
+            import_profile,
             restore_backup
         ])
         .run(tauri::generate_context!())

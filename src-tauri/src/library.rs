@@ -14,6 +14,7 @@ use sqlx::{
 };
 
 use crate::{
+    changes::save_baselines,
     error::{AppError, Result},
     platform::Platform,
     settings::Terminal,
@@ -61,7 +62,11 @@ pub struct Project {
     pub cover: i64,
     pub favorite: bool,
     pub archived: bool,
+    /// The user agreed to compare the size and date of chosen files at each checkpoint.
+    pub track_changes: bool,
     pub last_activity_at: i64,
+    /// Place in the Pinned strip, 1 to 3. Archiving removes it.
+    pub pin: Option<i64>,
     pub progress: Option<String>,
     pub next_step: Option<String>,
 }
@@ -73,7 +78,23 @@ pub struct Checkpoint {
     pub progress: String,
     pub next_step: String,
     pub created_at: i64,
+    pub decision: String,
+    pub decision_pinned: bool,
 }
+
+/// What saving a checkpoint does with its decision.
+// An enum names each case, so the call says what it means instead of passing two booleans.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pin {
+    No,
+    /// Pins it beside the decisions already pinned.
+    Add,
+    /// Pins it and unpins the older ones. Their checkpoints keep their text.
+    Replace,
+}
+
+const MAX_PINS: usize = 3;
 
 /// What the user fills in to create or edit a project.
 #[derive(Debug, Deserialize)]
@@ -246,8 +267,8 @@ impl Library {
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
         Ok(sqlx::query_as(
-            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived,
-                    p.last_activity_at, p.category_id, c.name AS category_name, c.color AS category_color,
+            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes,
+                    p.last_activity_at, p.pin, p.category_id, c.name AS category_name, c.color AS category_color,
                     k.progress, k.next_step
              FROM projects p
              LEFT JOIN categories c ON c.id = p.category_id
@@ -284,7 +305,7 @@ impl Library {
         .await?
         .last_insert_rowid();
         if !next_step.is_empty() {
-            insert_checkpoint(&mut tx, id, "", next_step, now).await?;
+            insert_checkpoint(&mut tx, id, ["", next_step, ""], false, now).await?;
         }
         tx.commit().await?;
         Ok(id)
@@ -327,13 +348,62 @@ impl Library {
         found(result)
     }
 
+    /// Archiving also takes the project out of the Pinned strip.
     pub async fn set_archived(&self, project_id: i64, archived: bool) -> Result<()> {
-        let result = sqlx::query("UPDATE projects SET archived = ? WHERE id = ?")
-            .bind(archived)
-            .bind(project_id)
+        let result =
+            sqlx::query("UPDATE projects SET archived = ?, pin = iif(?, NULL, pin) WHERE id = ?")
+                .bind(archived)
+                .bind(archived)
+                .bind(project_id)
+                .execute(&self.db)
+                .await?;
+        found(result)
+    }
+
+    /// Replaces the Pinned strip with these projects, in this order.
+    pub async fn set_pins(&self, project_ids: &[i64]) -> Result<()> {
+        if project_ids.len() > MAX_PINS {
+            return Err(AppError::Invalid("Pin up to three projects."));
+        }
+        for (index, id) in project_ids.iter().enumerate() {
+            if project_ids[..index].contains(id) {
+                return Err(AppError::Invalid("A project can be pinned once."));
+            }
+            // Before the transaction: the pool's only connection is about to be taken by it.
+            self.active_root(*id).await?;
+        }
+        let mut tx = self.db.begin().await?;
+        // Cleared first, because the unique index would refuse two projects in one place mid-swap.
+        sqlx::query("UPDATE projects SET pin = NULL WHERE pin IS NOT NULL")
+            .execute(&mut *tx)
+            .await?;
+        for (place, id) in (1..).zip(project_ids) {
+            sqlx::query("UPDATE projects SET pin = ? WHERE id = ?")
+                .bind(place)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Pinning shows a decision at the top of the workspace. Its checkpoint doesn't change.
+    pub async fn set_decision_pinned(&self, checkpoint_id: i64, pinned: bool) -> Result<()> {
+        let project_id: Option<i64> = sqlx::query_scalar(
+            "SELECT project_id FROM checkpoints WHERE id = ? AND trim(decision) <> ''",
+        )
+        .bind(checkpoint_id)
+        .fetch_optional(&self.db)
+        .await?;
+        self.active_root(project_id.ok_or(AppError::NotFound)?)
+            .await?;
+        sqlx::query("UPDATE checkpoints SET decision_pinned = ? WHERE id = ?")
+            .bind(pinned)
+            .bind(checkpoint_id)
             .execute(&self.db)
             .await?;
-        found(result)
+        Ok(())
     }
 
     /// Deletes UnFold's records only (checkpoints follow by cascade). Never touches the folder.
@@ -347,7 +417,7 @@ impl Library {
 
     pub async fn checkpoints(&self, project_id: i64) -> Result<Vec<Checkpoint>> {
         Ok(sqlx::query_as(
-            "SELECT id, progress, next_step, created_at FROM checkpoints
+            "SELECT id, progress, next_step, created_at, decision, decision_pinned FROM checkpoints
              WHERE project_id = ? ORDER BY id DESC",
         )
         .bind(project_id)
@@ -361,15 +431,23 @@ impl Library {
         progress: &str,
         next_step: &str,
         status: Status,
+        decision: &str,
+        pin: Pin,
     ) -> Result<()> {
         let progress = progress.trim();
         let next_step = one_line(next_step)?;
-        if progress.is_empty() && next_step.is_empty() {
+        let decision = decision.trim();
+        if progress.is_empty() && next_step.is_empty() && decision.is_empty() {
             return Err(AppError::Invalid(
-                "Write where you left off or a next step.",
+                "Write where you left off, a next step or a decision.",
             ));
         }
-        self.active_root(project_id).await?;
+        if pin != Pin::No && decision.is_empty() {
+            return Err(AppError::Invalid("Write the decision to pin it."));
+        }
+        let root = self.active_root(project_id).await?;
+        // Read before the transaction takes the only connection. A file that can't be read doesn't stop the save.
+        let stamps = self.stamps(project_id, &root).await?;
         let now = now_ms();
         let mut tx = self.db.begin().await?;
         sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
@@ -378,7 +456,15 @@ impl Library {
             .bind(project_id)
             .execute(&mut *tx)
             .await?;
-        insert_checkpoint(&mut tx, project_id, progress, next_step, now).await?;
+        if pin == Pin::Replace {
+            sqlx::query("UPDATE checkpoints SET decision_pinned = 0 WHERE project_id = ?")
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let texts = [progress, next_step, decision];
+        let id = insert_checkpoint(&mut tx, project_id, texts, pin != Pin::No, now).await?;
+        save_baselines(&mut tx, id, stamps).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -458,20 +544,23 @@ impl Library {
 async fn insert_checkpoint(
     db: &mut SqliteConnection,
     project_id: i64,
-    progress: &str,
-    next_step: &str,
+    [progress, next_step, decision]: [&str; 3],
+    pinned: bool,
     now: i64,
-) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO checkpoints (project_id, progress, next_step, created_at) VALUES (?, ?, ?, ?)",
+) -> Result<i64> {
+    let result = sqlx::query(
+        "INSERT INTO checkpoints (project_id, progress, next_step, decision, decision_pinned, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(project_id)
     .bind(progress)
     .bind(next_step)
+    .bind(decision)
+    .bind(pinned)
     .bind(now)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(result.last_insert_rowid())
 }
 
 /// An UPDATE or DELETE that matched no row means the project is gone.
@@ -574,6 +663,10 @@ pub(crate) mod tests {
             }
             Ok(())
         }
+        fn stamp(&self, file: &Path) -> crate::changes::Stamp {
+            self.calls_mut().push(("stamp", file.into()));
+            crate::platform::read_stamp(file)
+        }
     }
 
     pub(crate) async fn open(dir: &TempDir, platform: &FakePlatform) -> Library {
@@ -616,6 +709,8 @@ pub(crate) mod tests {
                 "Ça marche.\nReste à tester.",
                 "Ajouter un test",
                 Status::Paused,
+                "",
+                Pin::No,
             )
             .await
             .unwrap();
@@ -673,11 +768,11 @@ pub(crate) mod tests {
             .unwrap();
 
         library
-            .save_checkpoint(id, "First", "Do it", Status::Active)
+            .save_checkpoint(id, "First", "Do it", Status::Active, "", Pin::No)
             .await
             .unwrap();
         library
-            .save_checkpoint(id, "Second", "", Status::Active)
+            .save_checkpoint(id, "Second", "", Status::Active, "", Pin::No)
             .await
             .unwrap();
         assert_eq!(
@@ -687,12 +782,138 @@ pub(crate) mod tests {
 
         let first = library.checkpoints(id).await.unwrap().pop().unwrap();
         library
-            .save_checkpoint(id, &first.progress, &first.next_step, Status::Active)
+            .save_checkpoint(
+                id,
+                &first.progress,
+                &first.next_step,
+                Status::Active,
+                "",
+                Pin::No,
+            )
             .await
             .unwrap();
         let history = library.checkpoints(id).await.unwrap();
         let notes: Vec<_> = history.iter().map(|c| c.progress.as_str()).collect();
         assert_eq!(notes, ["First", "Second", "First"]);
+    }
+
+    #[tokio::test]
+    async fn m2_pinned_decision_outlives_a_cleared_next_step_and_pins_leave_activity() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let id = library
+            .create_project(new_project(&folder(&dir, "a")), "")
+            .await
+            .unwrap();
+        library
+            .save_checkpoint(
+                id,
+                "Charts",
+                "Compare the charts",
+                Status::Active,
+                " Keep both charts until the supervisor replies ",
+                Pin::Add,
+            )
+            .await
+            .unwrap();
+        // The next checkpoint clears the next step and saves nothing else but the note.
+        library
+            .save_checkpoint(id, "Charts", "", Status::Active, "", Pin::No)
+            .await
+            .unwrap();
+        library.db.close().await;
+
+        let library = open(&dir, &FakePlatform::default()).await;
+        let project = library.projects().await.unwrap().remove(0);
+        assert_eq!(project.next_step.as_deref(), Some(""));
+        let history = library.checkpoints(id).await.unwrap();
+        let pinned: Vec<_> = history.iter().filter(|c| c.decision_pinned).collect();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(
+            pinned[0].decision,
+            "Keep both charts until the supervisor replies"
+        );
+        assert_eq!(pinned[0].id, history[1].id, "linked to its own checkpoint");
+
+        // A decision alone is a checkpoint, and a newer one can replace the pin without editing the older.
+        library
+            .save_checkpoint(
+                id,
+                "",
+                "",
+                Status::Active,
+                "Drop the bar chart",
+                Pin::Replace,
+            )
+            .await
+            .unwrap();
+        let history = library.checkpoints(id).await.unwrap();
+        let pins: Vec<_> = history
+            .iter()
+            .map(|c| (c.decision.as_str(), c.decision_pinned))
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                ("Drop the bar chart", true),
+                ("", false),
+                ("Keep both charts until the supervisor replies", false)
+            ]
+        );
+        assert!(matches!(
+            library
+                .save_checkpoint(id, "Note", "", Status::Active, " ", Pin::Add)
+                .await,
+            Err(AppError::Invalid(_))
+        ));
+        library
+            .set_decision_pinned(history[2].id, true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            library.set_decision_pinned(history[1].id, true).await,
+            Err(AppError::NotFound)
+        ));
+
+        // Pins: three at most, in order, and archiving removes one. None of it is activity.
+        let mut ids = vec![id];
+        for name in ["b", "c", "d"] {
+            ids.push(
+                library
+                    .create_project(new_project(&folder(&dir, name)), "")
+                    .await
+                    .unwrap(),
+            );
+        }
+        let before: Vec<_> = library
+            .projects()
+            .await
+            .unwrap()
+            .iter()
+            .map(|p| (p.id, p.last_activity_at))
+            .collect();
+        assert!(matches!(
+            library.set_pins(&ids).await,
+            Err(AppError::Invalid(_))
+        ));
+        library.set_pins(&[ids[2], ids[0], ids[1]]).await.unwrap();
+        library.set_pins(&[ids[0], ids[2], ids[1]]).await.unwrap();
+        library.set_archived(ids[2], true).await.unwrap();
+        assert!(matches!(
+            library.set_pins(&[ids[2]]).await,
+            Err(AppError::Archived)
+        ));
+        let projects = library.projects().await.unwrap();
+        let pin = |id| projects.iter().find(|p| p.id == id).unwrap().pin;
+        assert_eq!(
+            [pin(ids[0]), pin(ids[1]), pin(ids[2]), pin(ids[3])],
+            [Some(1), Some(3), None, None]
+        );
+        let after: Vec<_> = projects
+            .iter()
+            .map(|p| (p.id, p.last_activity_at))
+            .collect();
+        assert_eq!(after, before);
     }
 
     #[tokio::test]
@@ -706,11 +927,11 @@ pub(crate) mod tests {
             .unwrap();
 
         let blank = library
-            .save_checkpoint(id, " \n ", " ", Status::Completed)
+            .save_checkpoint(id, " \n ", " ", Status::Completed, "", Pin::No)
             .await;
         assert!(matches!(blank, Err(AppError::Invalid(_))));
         let unknown = library
-            .save_checkpoint(id + 1, "Note", "", Status::Completed)
+            .save_checkpoint(id + 1, "Note", "", Status::Completed, "", Pin::No)
             .await;
         assert!(matches!(unknown, Err(AppError::NotFound)));
 
@@ -720,7 +941,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let failed = library
-            .save_checkpoint(id, "Note", "", Status::Completed)
+            .save_checkpoint(id, "Note", "", Status::Completed, "", Pin::No)
             .await;
         assert!(matches!(failed, Err(AppError::Storage(_))));
         let status: Status = sqlx::query_scalar("SELECT status FROM projects")
@@ -868,7 +1089,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         library
-            .save_checkpoint(id, "Note", "Next", Status::Blocked)
+            .save_checkpoint(id, "Note", "Next", Status::Blocked, "", Pin::No)
             .await
             .unwrap();
         let activity = library.projects().await.unwrap()[0].last_activity_at;
@@ -882,7 +1103,7 @@ pub(crate) mod tests {
             library.set_favorite(id, false).await,
             library.update_project(id, new_project(&root)).await,
             library
-                .save_checkpoint(id, "Late", "", Status::Active)
+                .save_checkpoint(id, "Late", "", Status::Active, "", Pin::No)
                 .await,
         ] {
             assert!(matches!(blocked, Err(AppError::Archived)));

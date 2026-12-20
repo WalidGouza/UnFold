@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Ellipsis, FolderOpen, Pencil, Play, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Ellipsis, FolderOpen, Pencil, Pin, PinOff, Play, Star, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "./api";
 
@@ -8,6 +8,10 @@ export type ProjectActions = {
   onResume: (project: Project, profileId?: number) => void;
   onOpenFolder: (project: Project) => void;
   onFavorite: (project: Project) => void;
+  /** Pins or unpins it above the library. Independent of favorites. */
+  onPin: (project: Project) => void;
+  /** Turns change tracking on or off. Off forgets every baseline. */
+  onTrack: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;
   onRemove: (project: Project) => void;
@@ -52,6 +56,14 @@ export function ProjectTools({ project, actions, menu = false }: Props & { menu?
             onClick={() => actions.onFavorite(project)}
           >
             <Star fill={favorite ? "#ffc568" : "none"} />
+          </button>
+          <button
+            title={project.pin ? "Unpin" : "Pin to the library"}
+            aria-label={`Pin ${name}`}
+            aria-pressed={project.pin !== null}
+            onClick={() => actions.onPin(project)}
+          >
+            <Pin />
           </button>
           <button title="Edit project" aria-label={`Edit ${name}`} onClick={() => actions.onEdit(project)}>
             <Pencil />
@@ -134,6 +146,7 @@ function CardTools({ project, actions }: Props) {
       {open && (
         <div className="popup" role="group" aria-label={`Actions for ${name}`}>
           {item("Open folder", FolderOpen, actions.onOpenFolder)}
+          {project.pin ? item("Unpin", PinOff, actions.onPin) : item("Pin", Pin, actions.onPin)}
           {item("Edit", Pencil, actions.onEdit)}
           {item("Archive", Archive, actions.onArchive)}
           {item("Remove", Trash2, actions.onRemove)}

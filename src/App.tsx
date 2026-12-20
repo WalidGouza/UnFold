@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type Category,
   type Draft,
+  type Hit,
   type LaunchItem,
   type Project,
   type Settings,
@@ -14,7 +15,8 @@ import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
-import { ProjectDialog, RemoveProjectDialog } from "./ProjectDialogs";
+import { ProjectDialog, RemoveProjectDialog, ReplacePinDialog } from "./ProjectDialogs";
+import { QuickSwitch } from "./QuickSwitch";
 import { SettingsPage } from "./Settings";
 import type { ProjectActions } from "./ProjectTools";
 import logo from "./logo.svg";
@@ -26,7 +28,8 @@ type OpenDialog =
   | { kind: "project"; project?: Project }
   | { kind: "remove"; project: Project }
   | { kind: "categories" }
-  | { kind: "wrapUp"; initial: Draft };
+  | { kind: "pins"; project: Project }
+  | { kind: "wrapUp"; initial: Draft; hasPinned: boolean };
 
 const navigation = [
   { view: "library", label: "Library", Icon: LayoutGrid },
@@ -39,6 +42,8 @@ export type Launch = { profileId: number | null; items: LaunchItem[] };
 
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
+  /** The Pinned strip, in its manual order. */
+  const pinned = (projects ?? []).filter(({ pin }) => pin !== null).sort((a, b) => a.pin! - b.pin!);
   const [categories, setCategories] = useState<Category[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
@@ -53,6 +58,9 @@ export function App() {
   const [query, setQuery] = useState<Query>({ view: "library", ...noFilters, sort: "recent" });
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [switcher, setSwitcher] = useState(false);
+  /** The checkpoint, resource or profile a Quick Switch result points to. */
+  const [target, setTarget] = useState<{ kind: Hit["kind"]; id: number | null } | null>(null);
 
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState({ text: "" });
@@ -151,7 +159,11 @@ export function App() {
     function onKeyDown(event: KeyboardEvent) {
       // A dialog that used the key has already claimed it.
       if (dialog || event.defaultPrevented) return;
-      if (event.ctrlKey && event.key.toLowerCase() === "k") {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        // Another dialog keeps the keyboard.
+        if (!document.querySelector("dialog[open]")) setSwitcher(true);
+      } else if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         search.current!.focus();
         search.current!.select();
@@ -196,7 +208,20 @@ export function App() {
     setDialog(null);
     setLaunch(null);
     setSettingsOpen(false);
+    setTarget(null);
     setOpenId(projectId);
+  }
+
+  /** A result opens where it was found. A project removed since then says so. */
+  function openHit({ projectId, kind, sourceId }: Hit) {
+    setSwitcher(false);
+    if (!projects?.some(({ id }) => id === projectId)) {
+      setFailure({ message: "This project no longer exists.", retry: () => run(reload) });
+      run(reload);
+      return;
+    }
+    openProject(projectId);
+    setTarget({ kind, id: sourceId });
   }
 
   function showLibrary() {
@@ -263,6 +288,18 @@ export function App() {
     onResume: ({ id }, profileId) => resume(id, profileId),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
+    onTrack: ({ id }, on) =>
+      saveThenReload(
+        () => api.setTracking(id, on),
+        on ? "Change tracking on. Pick the files to compare." : "Change tracking off",
+        id,
+      ),
+    onPin: (project) => {
+      const ids = pinned.map(({ id }) => id);
+      if (project.pin) saveThenReload(() => api.setPins(ids.filter((id) => id !== project.id)), "Unpinned");
+      else if (ids.length < 3) saveThenReload(() => api.setPins([...ids, project.id]), "Pinned");
+      else setDialog({ kind: "pins", project });
+    },
     onArchive: ({ id, archived }) =>
       saveThenReload(() => api.setArchived(id, !archived), archived ? "Project restored" : "Project archived"),
     onEdit: (project) => setDialog({ kind: "project", project }),
@@ -401,6 +438,7 @@ export function App() {
             key={project.id}
             project={project}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
+            target={target}
             resuming={resuming}
             actions={actions}
             run={run}
@@ -424,11 +462,14 @@ export function App() {
               })
             }
             onBack={showLibrary}
-            onWrapUp={(checkpoint) => {
+            onWrapUp={(checkpoint, hasPinned) => {
               const { progress, nextStep } = checkpoint ?? project;
+              // A decision is carried over only from the checkpoint being reused.
+              const decision = checkpoint?.decision ?? "";
               setDialog({
                 kind: "wrapUp",
-                initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status },
+                hasPinned,
+                initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status, decision, pin: "no" },
               });
             }}
           />
@@ -444,12 +485,36 @@ export function App() {
               onQuery={(change) => setQuery({ ...query, ...change })}
               onLayout={(layout) => saveSettings({ ...settings, layout })}
               onNew={() => setDialog({ kind: "project" })}
+              pinned={pinned}
+              onMovePin={(project, by) => {
+                const ids = pinned.map(({ id }) => id);
+                const from = ids.indexOf(project.id);
+                const to = from + by;
+                if (to < 0 || to >= ids.length) return;
+                [ids[from], ids[to]] = [ids[to], ids[from]];
+                saveThenReload(() => api.setPins(ids));
+              }}
             />
           )
         )}
       </main>
 
       <output className="toast">{toast.text}</output>
+
+      {switcher && (
+        <QuickSwitch
+          onOpen={openHit}
+          onResume={({ projectId }) => {
+            setSwitcher(false);
+            resume(projectId);
+          }}
+          onRestore={(hit) => {
+            openHit(hit);
+            saveThenReload(() => api.setArchived(hit.projectId, false), "Project restored");
+          }}
+          onClose={() => setSwitcher(false)}
+        />
+      )}
 
       {dialog?.kind === "project" && (
         <ProjectDialog
@@ -474,6 +539,14 @@ export function App() {
           }}
         />
       )}
+      {dialog?.kind === "pins" && (
+        <ReplacePinDialog
+          project={dialog.project}
+          pinned={pinned}
+          onClose={() => setDialog(null)}
+          onSaved={() => closeDialogAnd(reload, "Pinned")}
+        />
+      )}
       {dialog?.kind === "categories" && (
         <CategoriesDialog
           categories={categories}
@@ -489,6 +562,7 @@ export function App() {
         <WrapUpDialog
           project={project}
           initial={dialog.initial}
+          hasPinned={dialog.hasPinned}
           onClose={() => setDialog(null)}
           onSaved={() => closeDialogAnd(reload, "Checkpoint saved")}
         />

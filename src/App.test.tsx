@@ -39,7 +39,9 @@ const storefront: Project = {
   cover: 0,
   favorite: false,
   archived: false,
+  trackChanges: false,
   lastActivityAt: Date.now(),
+  pin: null,
   progress: "Registration works",
   nextStep: "Fix login validation",
 };
@@ -48,6 +50,8 @@ const checkpoint: Checkpoint = {
   progress: "Connected database",
   nextStep: "Add login",
   createdAt: 0,
+  decision: "",
+  decisionPinned: false,
 };
 
 let setup: Setup;
@@ -70,7 +74,7 @@ beforeEach(() => {
       layout: "grid",
     }),
     preview_relink: () => [
-      { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null },
+      { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null, tracked: false },
       {
         ...link(2, "Budget"),
         kind: "file",
@@ -170,6 +174,8 @@ test("A04: an older checkpoint becomes a draft and saves as a new entry", async 
     progress: "Connected database",
     nextStep: "Add login",
     status: "active",
+    decision: "",
+    pin: "no",
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
@@ -672,7 +678,7 @@ test("A09: a command shows everything it runs, and cancelling never approves it"
 });
 
 test("a profile is built from a resource and a new link, reordered, and saved once", async () => {
-  setup.resources = [{ ...link(7, "Course page"), problem: null }];
+  setup.resources = [{ ...link(7, "Course page"), problem: null, tracked: false }];
   render(<App />);
   await openWorkspace();
   await userEvent.click(
@@ -716,7 +722,7 @@ test("a profile is built from a resource and a new link, reordered, and saved on
 
 test("removing a used resource names the profiles and needs a choice", async () => {
   setup = {
-    resources: [{ ...link(7, "Course page"), problem: null }],
+    resources: [{ ...link(7, "Course page"), problem: null, tracked: false }],
     profiles: [
       {
         id: 1,
@@ -855,4 +861,197 @@ test("banner lighting follows the clock's four periods", () => {
     "night",
     "night",
   ]);
+});
+
+test("profiles can be exported and imported, and a bad file says why", async () => {
+  setup = {
+    resources: [],
+    profiles: [{ id: 1, name: "Reading", isDefault: true, actions: [link(1, "Course page")] }],
+  };
+  commands.export_profile = () => "D:\\Shared\\Reading launch profile.json";
+  commands.import_profile = () => {
+    throw { kind: "invalid", message: "This profile can't be imported. This file isn't an UnFold launch profile. Nothing was added." };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Manage launch profiles" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Manage launch profiles" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Export Reading" }));
+  await dialog.findByText("Reading exported");
+  expect(calls("export_profile")[0][1]).toEqual({ projectId: 1, profileId: 1, name: "Reading" });
+
+  await userEvent.click(dialog.getByRole("button", { name: "Import profile" }));
+  await dialog.findByText(/isn't an UnFold launch profile/);
+
+  commands.import_profile = () => "Reading 2";
+  const loads = calls("get_setup").length;
+  await userEvent.click(dialog.getByRole("button", { name: "Import profile" }));
+  await dialog.findByText(/Reading 2 imported/);
+  await waitFor(() => expect(calls("get_setup").length).toBe(loads + 1));
+  expect(calls("resume_project")).toEqual([]);
+});
+
+test("M1: Quick Switch opens an old note by keyboard, launches nothing and keeps the library", async () => {
+  const note = {
+    projectId: 1,
+    projectName: "Storefront",
+    archived: false,
+    kind: "note",
+    sourceId: checkpoint.id,
+    text: "Set the outlier threshold to 3 before the charts",
+    at: checkpoint.createdAt,
+  };
+  commands.search = ({ text, archived }) => (text && !archived ? [note] : []);
+  render(<App />);
+  await card("Storefront");
+  await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "active");
+  const filter = screen.getByRole("button", { name: "Grid" });
+  filter.focus();
+
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  const palette = within(await screen.findByRole("dialog", { name: "Quick Switch" }));
+  await userEvent.type(palette.getByRole("combobox", { name: "Search everything" }), "outlier");
+  await palette.findByRole("option", { name: /Storefront/ });
+  expect(palette.getByText("outlier").tagName).toBe("MARK");
+
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(filter);
+
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  await userEvent.type(await screen.findByRole("combobox", { name: "Search everything" }), "outlier");
+  await screen.findByRole("option", { name: /Storefront/ });
+  await userEvent.keyboard("{Enter}");
+  await screen.findByRole("heading", { name: "Storefront", level: 1 });
+  await waitFor(() => expect(document.getElementById(`checkpoint-${checkpoint.id}`)).toHaveProperty("open", true));
+  expect([...calls("resume_project"), ...calls("open_folder"), ...calls("run_actions")]).toEqual([]);
+
+  await userEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Library" }));
+  expect(screen.getByLabelText<HTMLSelectElement>("Filter by status").value).toBe("active");
+});
+
+test("M1: archived results restore instead of resuming", async () => {
+  commands.search = ({ archived }) =>
+    archived
+      ? [{ projectId: 1, projectName: "Storefront", archived: true, kind: "project", sourceId: null, text: "Storefront", at: null }]
+      : [];
+  render(<App />);
+  await card("Storefront");
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  const palette = within(await screen.findByRole("dialog", { name: "Quick Switch" }));
+  await userEvent.type(palette.getByRole("combobox"), "store");
+  await palette.findByText("No matches.");
+  await userEvent.click(palette.getByRole("button", { name: "Archive" }));
+  await palette.findByRole("option", { name: /Storefront/ });
+  expect(palette.queryByRole("button", { name: /^Resume/ })).toBeNull();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(calls("resume_project")).toEqual([]);
+  await userEvent.click(palette.getByRole("button", { name: "Restore Storefront" }));
+  await waitFor(() => expect(calls("set_archived")).toEqual([["set_archived", { projectId: 1, archived: false }]]));
+});
+
+test("M2: a pinned decision survives a failed save, and links back to its checkpoint", async () => {
+  let fail = true;
+  commands.save_checkpoint = () => {
+    if (fail) throw { kind: "storage", message: "Disk full" };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  await userEvent.clear(screen.getByLabelText("Next step"));
+  await userEvent.type(screen.getByLabelText("Decision (optional)"), "Keep both charts until the supervisor replies");
+  await userEvent.click(screen.getByRole("checkbox", { name: "Pin it to the workspace" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+  await screen.findByRole("alert");
+  fail = false;
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const saves = calls("save_checkpoint").map(([, args]) => args);
+  expect(saves).toEqual([saves[1], saves[1]]);
+  expect(saves[1]).toEqual({
+    projectId: 1,
+    progress: "Registration works",
+    nextStep: "",
+    status: "active",
+    decision: "Keep both charts until the supervisor replies",
+    pin: "add",
+  });
+});
+
+test("M2: the workspace leads with the next step, then the note and the pinned decision", async () => {
+  const decided = { ...checkpoint, id: 7, decision: "Keep both charts", decisionPinned: true };
+  commands.list_projects = () => [{ ...storefront, nextStep: "" }];
+  commands.list_checkpoints = () => [{ ...checkpoint, id: 8, progress: "Later note" }, decided];
+  render(<App />);
+  await openWorkspace();
+  const decision = await screen.findByText("Keep both charts", { selector: ".decision p" });
+  const notes = decision.closest("section")!;
+  expect(notes.textContent).toMatch(/Next step\s*No next step saved.*Registration works.*Pinned decision/);
+  within(notes).getByRole("button", { name: "Edit next step" });
+
+  // The date opens the decision's own checkpoint, even when the filters hide it.
+  await userEvent.type(screen.getByLabelText("Filter history"), "later");
+  expect(document.getElementById("checkpoint-7")).toBeNull();
+  await userEvent.click(within(decision.closest(".decision")!).getByTitle("Show its checkpoint"));
+  await waitFor(() => expect(document.getElementById("checkpoint-7")).toHaveProperty("open", true));
+
+  await userEvent.click(screen.getByRole("button", { name: "Decisions", pressed: false }));
+  expect(document.getElementById("checkpoint-8")).toBeNull();
+  await userEvent.click(within(notes).getByRole("button", { name: "Unpin" }));
+  await waitFor(() => expect(calls("set_decision_pinned")).toEqual([["set_decision_pinned", { checkpointId: 7, pinned: false }]]));
+  expect(calls("save_checkpoint")).toEqual([]);
+});
+
+test("M2: three pins at most, the fourth asks which to replace, and order is manual", async () => {
+  const names = ["Alpha", "Beta", "Gamma", "Delta"];
+  commands.list_projects = () =>
+    names.map((name, index) => ({ ...storefront, id: index + 1, name, pin: index < 3 ? index + 1 : null }));
+  render(<App />);
+  const strip = within(await screen.findByRole("region", { name: "Pinned" }));
+  expect(strip.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    expect.stringContaining("Alpha"),
+    expect.stringContaining("Beta"),
+    expect.stringContaining("Gamma"),
+  ]);
+  await userEvent.click(strip.getByRole("button", { name: "Move Alpha later" }));
+  expect(calls("set_pins").pop()).toEqual(["set_pins", { projectIds: [2, 1, 3] }]);
+  await userEvent.click(strip.getByRole("button", { name: "Move Alpha earlier" }));
+  expect(calls("set_pins")).toHaveLength(1);
+
+  await userEvent.click(screen.getByRole("button", { name: "More actions for Delta" }));
+  await userEvent.click(screen.getByRole("button", { name: "Pin Delta" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Replace a pin?" }));
+  await userEvent.click(dialog.getByRole("radio", { name: "Beta" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Pin Delta" }));
+  await waitFor(() => expect(calls("set_pins").pop()).toEqual(["set_pins", { projectIds: [1, 4, 3] }]));
+  expect([...calls("resume_project"), ...calls("save_checkpoint")]).toEqual([]);
+});
+
+test("M3: tracking needs consent, and Check changes reads only on request and launches nothing", async () => {
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Track file changes" }));
+  await waitFor(() => expect(calls("set_tracking")).toEqual([["set_tracking", { projectId: 1, on: true }]]));
+  cleanup();
+
+  commands.list_projects = () => [{ ...storefront, trackChanges: true }];
+  setup.resources = [{ ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null, tracked: false }];
+  commands.check_changes = () => [
+    { resourceId: 1, name: "Notes", change: "metadataChanged" },
+    { resourceId: 2, name: "Data", change: "missing" },
+  ];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(await screen.findByRole("button", { name: "Track changes of Notes", pressed: false }));
+  await waitFor(() =>
+    expect(calls("set_resource_tracked")).toEqual([["set_resource_tracked", { projectId: 1, resourceId: 1, tracked: true }]]),
+  );
+  expect(calls("check_changes")).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+  const list = within(await screen.findByRole("list", { name: "Changes since the last checkpoint" }));
+  expect(list.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    expect.stringMatching(/^Notes.*Metadata changed$/),
+    expect.stringMatching(/^Data.*Missing$/),
+  ]);
+  expect([...calls("resume_project"), ...calls("open_resource"), ...calls("save_checkpoint")]).toEqual([]);
 });

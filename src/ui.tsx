@@ -14,7 +14,7 @@ export function Dot({ color }: { color: string }) {
 
 export function StatusBadge({ status }: { status: Status }) {
   return (
-    <span className="state">
+    <span className="state" data-status={status}>
       <Dot color={`var(--${status})`} />
       {statusLabel[status]}
     </span>

@@ -14,6 +14,8 @@ pub enum AppError {
     },
     #[error("This backup can't be restored. {0} Nothing was changed.")]
     Backup(String),
+    #[error("This profile can't be imported. {0} Nothing was added.")]
+    ProfileFile(String),
     #[error("UnFold couldn't update its data. A copy from before the update is in {copy}. {error}")]
     Update { copy: String, error: String },
     #[error("UnFold can't find {0}. Choose another terminal in Settings.")]
@@ -43,7 +45,7 @@ impl Serialize for AppError {
             AppError::Duplicate { id, name } => {
                 json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
             }
-            AppError::Invalid(_) | AppError::Action { .. } | AppError::Backup(_) => json!({ "kind": "invalid", "message": message }),
+            AppError::Invalid(_) | AppError::Action { .. } | AppError::Backup(_) | AppError::ProfileFile(_) => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),

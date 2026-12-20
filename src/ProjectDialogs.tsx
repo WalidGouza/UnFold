@@ -132,6 +132,31 @@ export function ProjectDialog({ project, defaultCover, categories, onClose, onSa
 
 type RemoveProps = { project: Project; onClose: () => void; onSaved: () => void };
 
+/** Three pins is the limit: a new one takes the place of the one the user picks. */
+export function ReplacePinDialog(props: { project: Project; pinned: Project[]; onClose: () => void; onSaved: () => void }) {
+  const { project, pinned, onClose, onSaved } = props;
+  const [replaced, setReplaced] = useState<number>();
+  return (
+    <FormDialog
+      title="Replace a pin?"
+      dirty={false}
+      complete={replaced !== undefined}
+      submitLabel={`Pin ${project.name}`}
+      onSave={() => api.setPins(pinned.map(({ id }) => (id === replaced ? project.id : id)))}
+      onSaved={onSaved}
+      onClose={onClose}
+    >
+      <p>Three projects are pinned. Choose the one “{project.name}” replaces.</p>
+      {pinned.map(({ id, name }) => (
+        <label key={id} className="choice">
+          <input type="radio" name="replaced" checked={replaced === id} onChange={() => setReplaced(id)} />
+          <span>{name}</span>
+        </label>
+      ))}
+    </FormDialog>
+  );
+}
+
 export function RemoveProjectDialog({ project, onClose, onSaved }: RemoveProps) {
   return (
     <FormDialog
