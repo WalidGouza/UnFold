@@ -4,8 +4,8 @@ import type { Project } from "./api";
 
 export type ProjectActions = {
   onOpen: (project: Project) => void;
-  /** Without a profile, the project's default one opens. */
-  onResume: (project: Project, profileId?: number) => void;
+  /** Without a profile, the project's default one opens. `actionIds` runs only those of its actions. */
+  onResume: (project: Project, profileId?: number, actionIds?: number[]) => void;
   onOpenFolder: (project: Project) => void;
   onFavorite: (project: Project) => void;
   /** Pins or unpins it above the library. Independent of favorites. */

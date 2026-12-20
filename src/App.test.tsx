@@ -122,7 +122,7 @@ test("A03: opening a card runs nothing, and a double-click on Resume dispatches 
 
   await userEvent.dblClick(screen.getByRole("button", { name: "Resume" }));
   expect(calls("resume_project")).toEqual([
-    ["resume_project", { projectId: 1, profileId: null, runAvailable: false }],
+    ["resume_project", { projectId: 1, profileId: null, actionIds: null, runAvailable: false }],
   ]);
   screen.getByText("Next step · Fix login validation");
 });
@@ -553,6 +553,7 @@ const result = (
   state,
   message: message ?? null,
   command: null,
+  detail: null,
 });
 
 test("A05: a profile chosen once is used once, in both selectors", async () => {
@@ -1054,4 +1055,47 @@ test("M3: tracking needs consent, and Check changes reads only on request and la
     expect.stringMatching(/^Data.*Missing$/),
   ]);
   expect([...calls("resume_project"), ...calls("open_resource"), ...calls("save_checkpoint")]).toEqual([]);
+});
+
+test("M4: Resume with runs only the chosen actions, Check setup opens nothing, and the default stays", async () => {
+  setup.profiles = [
+    { id: 1, name: "Writing", isDefault: true, actions: [link(1, "Draft")] },
+    { id: 2, name: "Analysis", isDefault: false, actions: [link(2, "Sheet"), link(3, "Stats app"), link(4, "Site")] },
+  ];
+  commands.check_setup = () => [
+    { ...result(2, "Sheet", "ready"), detail: "D:\\Data\\sheet.xlsx" },
+    result(3, "Stats app", "excluded"),
+    result(4, "Site", "blocked", "UnFold can't find it."),
+  ];
+  const ran = [result(2, "Sheet", "requested"), result(3, "Stats app", "excluded"), result(4, "Site", "requested")];
+  commands.resume_project = () => ran;
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Resume with…" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Resume with…" }));
+  await userEvent.selectOptions(dialog.getByRole("combobox", { name: "Profile" }), "Analysis");
+  await userEvent.click(dialog.getByRole("checkbox", { name: /^Stats app/ }));
+
+  await userEvent.click(dialog.getByRole("button", { name: "Check setup" }));
+  await dialog.findByText("D:\\Data\\sheet.xlsx");
+  dialog.getByText("Skipped by you");
+  dialog.getByText("UnFold can't find it.");
+  expect(calls("check_setup")).toEqual([["check_setup", { projectId: 1, profileId: 2, actionIds: [2, 4] }]]);
+  expect(calls("resume_project")).toEqual([]);
+
+  // Unchecking everything turns Run off.
+  for (const name of [/^Sheet/, /^Site/]) await userEvent.click(dialog.getByRole("checkbox", { name }));
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Run No actions" }).disabled).toBe(true);
+  for (const name of [/^Sheet/, /^Site/]) await userEvent.click(dialog.getByRole("checkbox", { name }));
+  dialog.getByText("Only this time. Writing stays the default. Unchecked actions are skipped.");
+
+  commands.last_run = () => ({ ranAt: Date.now(), profile: "Analysis", items: ran });
+  await userEvent.click(dialog.getByRole("button", { name: "Run 2 actions" }));
+  await waitFor(() =>
+    expect(calls("resume_project")).toEqual([
+      ["resume_project", { projectId: 1, profileId: 2, actionIds: [2, 4], runAvailable: false }],
+    ]),
+  );
+  await screen.findByText(/^Last run · Analysis · 2 of 2 actions requested/);
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Launch profile" }).value).toBe("1");
 });

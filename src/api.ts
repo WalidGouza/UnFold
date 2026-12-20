@@ -80,9 +80,19 @@ export type LaunchItem = {
   name: string;
   kind: Kind;
   target: string;
-  state: "ready" | "blocked" | "requested" | "failed" | "skipped";
+  /** `skipped`: not run because another action was blocked. `excluded`: left out by the user. */
+  state: "ready" | "blocked" | "requested" | "failed" | "skipped" | "excluded";
   message: string | null;
   command: Command | null;
+  /** What Windows would be asked to open, once the action passed its checks. */
+  detail: string | null;
+};
+
+/** What the project's last launch did, without command arguments or program output. */
+export type LastRun = {
+  ranAt: number;
+  profile: string;
+  items: Pick<LaunchItem, "actionId" | "name" | "kind" | "state" | "message">[];
 };
 
 export type Lighting = "theme" | "localTime" | "morning" | "day" | "evening" | "night";
@@ -160,9 +170,16 @@ export const api = {
     invoke<void>("save_checkpoint", { projectId, ...draft }),
   openFolder: (projectId: number) => invoke<void>("open_folder", { projectId }),
   openTerminal: (projectId: number) => invoke<void>("open_terminal", { projectId }),
-  /** Without a profile, uses the default one. If an action is blocked, nothing opens unless `runAvailable`. */
-  resumeProject: (projectId: number, profileId: number | null, runAvailable: boolean) =>
-    invoke<LaunchItem[]>("resume_project", { projectId, profileId, runAvailable }),
+  /**
+   * Without a profile, uses the default one. If an action is blocked, nothing opens unless `runAvailable`.
+   * `actionIds` limits this run to some of the profile's actions.
+   */
+  resumeProject: (projectId: number, profileId: number | null, runAvailable: boolean, actionIds: number[] | null = null) =>
+    invoke<LaunchItem[]>("resume_project", { projectId, profileId, actionIds, runAvailable }),
+  /** The checks Resume would make. Nothing opens or changes. */
+  checkSetup: (projectId: number, profileId: number, actionIds: number[]) =>
+    invoke<LaunchItem[]>("check_setup", { projectId, profileId, actionIds }),
+  lastRun: (projectId: number) => invoke<LastRun | null>("last_run", { projectId }),
   runActions: (projectId: number, actionIds: number[]) =>
     invoke<LaunchItem[]>("run_actions", { projectId, actionIds }),
   approveCommand: (projectId: number, actionId: number, seen: Command) =>

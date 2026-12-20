@@ -1,9 +1,10 @@
 import { ChevronDown, ChevronUp, Copy, Download, GripVertical, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useState } from "react";
-import { type ActionForm, type Kind, type Profile, type Project, type Setup, api, toAppError } from "./api";
+import { type ActionForm, type Kind, type LaunchItem, type Profile, type Project, type Setup, api, toAppError } from "./api";
 import { FormDialog } from "./Dialog";
 import { ItemFields, KindIcon, blankItem, isComplete, kinds, summary } from "./items";
-import { Field } from "./ui";
+import { states } from "./LaunchPanel";
+import { Dot, Field } from "./ui";
 
 export const countActions = (count: number) => (count === 1 ? "1 action" : `${count || "No"} actions`);
 
@@ -322,6 +323,121 @@ export function RemoveProfileDialog({ project, profile, onClose, onSaved }: Remo
         Delete “{profile.name}”? The files and apps it opens stay untouched.
         {profile.isDefault && " It’s the default: Resume will open the project folder until you choose another."}
       </p>
+    </FormDialog>
+  );
+}
+
+type ResumeWithProps = {
+  project: Project;
+  /** Profiles that have actions. */
+  profiles: Profile[];
+  profileId: number;
+  onRun: (profileId: number, actionIds: number[]) => void;
+  onClose: () => void;
+};
+
+/** Picks a profile and some of its actions for one run. Nothing here is saved. */
+export function ResumeWithDialog({ project, profiles, onRun, onClose, ...props }: ResumeWithProps) {
+  const [profileId, setProfileId] = useState(props.profileId);
+  const profile = profiles.find(({ id }) => id === profileId)!;
+  const standard = profiles.find(({ isDefault }) => isDefault);
+  const [chosen, setChosen] = useState(() => new Set(profile.actions.map(({ id }) => id)));
+  /** The last Check setup. Any change to the choice makes it stale. */
+  const [checks, setChecks] = useState<LaunchItem[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const actionIds = profile.actions.filter(({ id }) => chosen.has(id)).map(({ id }) => id);
+
+  function choose(next: Set<number>, id = profileId) {
+    setProfileId(id);
+    setChosen(next);
+    setChecks(null);
+    setProblem(null);
+  }
+
+  async function checkSetup() {
+    if (checking || !actionIds.length) return;
+    setChecking(true);
+    setProblem(null);
+    try {
+      setChecks(await api.checkSetup(project.id, profileId, actionIds));
+    } catch (error) {
+      setProblem(toAppError(error).message);
+    }
+    setChecking(false);
+  }
+
+  return (
+    <FormDialog
+      title="Resume with…"
+      dirty={false}
+      complete={actionIds.length > 0}
+      submitLabel={`Run ${countActions(actionIds.length)}`}
+      onSave={async () => {}}
+      onSaved={() => onRun(profileId, actionIds)}
+      onClose={onClose}
+    >
+      <Field label="Profile">
+        <select
+          value={profileId}
+          onChange={(e) => {
+            const id = Number(e.target.value);
+            choose(new Set(profiles.find((p) => p.id === id)!.actions.map((a) => a.id)), id);
+          }}
+        >
+          {profiles.map(({ id, name, isDefault }) => (
+            <option key={id} value={id}>
+              {isDefault ? `${name} (default)` : name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <fieldset className="checklist">
+        <legend>Actions for this run</legend>
+        {profile.actions.map((action) => {
+          const check = checks?.find(({ actionId }) => actionId === action.id);
+          return (
+            <label key={action.id} className="choice">
+              <input
+                type="checkbox"
+                checked={chosen.has(action.id)}
+                onChange={(e) => {
+                  const next = new Set(chosen);
+                  if (e.target.checked) next.add(action.id);
+                  else next.delete(action.id);
+                  choose(next);
+                }}
+              />
+              <KindIcon kind={action.kind} />
+              <span>
+                {action.name}
+                <small>{check ? (check.message ?? check.detail ?? kinds[action.kind].label) : summary(action)}</small>
+              </span>
+              {check && (
+                <span className="state">
+                  <Dot color={states[check.state].color} />
+                  {states[check.state].label}
+                </span>
+              )}
+            </label>
+          );
+        })}
+      </fieldset>
+      <div className="line">
+        <button type="button" aria-disabled={checking || !actionIds.length} onClick={checkSetup}>
+          Check setup
+        </button>
+        <small>
+          {actionIds.length
+            ? "Checks every target and opens nothing."
+            : "Choose at least one action."}
+        </small>
+      </div>
+      {problem && <p role="alert">{problem}</p>}
+      <small>
+        {standard && standard !== profile ? `Only this time. ${standard.name} stays the default.` : "Only this time."}{" "}
+        Unchecked actions are skipped.
+      </small>
     </FormDialog>
   );
 }

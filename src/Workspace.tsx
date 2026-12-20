@@ -1,14 +1,14 @@
 import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Change, type Checkpoint, type FileChange, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
-import { LaunchPanel, isReview } from "./LaunchPanel";
-import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, countActions } from "./ProfileDialogs";
+import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
+import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, ResumeWithDialog, countActions } from "./ProfileDialogs";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { RemoveResourceDialog, ResourceDialog, ResourcesDialog } from "./ResourceDialogs";
-import { Time } from "./ui";
+import { Dot, Time } from "./ui";
 
 /** `back` is the list a dialog was opened from, and returns to. */
 type OpenDialog =
@@ -16,7 +16,8 @@ type OpenDialog =
   | { kind: "resource"; resource?: Resource; back: boolean }
   | { kind: "removeResource"; resource: Resource }
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
-  | { kind: "removeProfile"; profile: Profile };
+  | { kind: "removeProfile"; profile: Profile }
+  | { kind: "resumeWith" };
 
 const changeText: Record<Change, [string, string]> = {
   metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
@@ -58,6 +59,7 @@ export function Workspace(props: Props) {
   /** The last on-demand check. A new checkpoint or setup makes it stale. */
   const [changes, setChanges] = useState<FileChange[] | null>(null);
   const [decisionsOnly, setDecisionsOnly] = useState(false);
+  const [lastRun, setLastRun] = useState<LastRun | null>(null);
   /** What to unfold or focus once it is in the page. */
   const [goal, setGoal] = useState<{ kind: string; id: number | null } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -124,6 +126,10 @@ export function Workspace(props: Props) {
   useEffect(() => {
     if (launch && !isReview(launch.items)) setChosenId(undefined);
   }, [launch]);
+
+  useEffect(() => {
+    run(async () => setLastRun(await api.lastRun(project.id)));
+  }, [project.id, launch]);
 
   const { resources, profiles } = setup;
   const usable = profiles.filter(({ actions }) => actions.length > 0);
@@ -204,6 +210,11 @@ export function Workspace(props: Props) {
                   </option>
                 ))}
               </select>
+            )}
+            {usable.length > 0 && (
+              <button aria-disabled={resuming} onClick={() => !resuming && setDialog({ kind: "resumeWith" })}>
+                Resume with…
+              </button>
             )}
             <small>{explain()}</small>
           </>
@@ -328,6 +339,28 @@ export function Workspace(props: Props) {
               ))}
             </label>
           ))}
+          {lastRun && (
+            <details className="last-run">
+              <summary>
+                Last run · {lastRun.profile} · {launchSummary(lastRun.items)} · <Time at={lastRun.ranAt} relative />
+              </summary>
+              <ul className="rows" aria-label="Last run">
+                {lastRun.items.map((item) => (
+                  <li key={item.actionId}>
+                    <KindIcon kind={item.kind} />
+                    <span>
+                      <b>{item.name}</b>
+                      {item.message && <small>{item.message}</small>}
+                    </span>
+                    <span className="state">
+                      <Dot color={states[item.state].color} />
+                      {states[item.state].label}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {!project.archived && profiles.length === 0 && (
             <div className="flex">
               <button onClick={() => setDialog({ kind: "profile", back: false })}>Create launch profile</button>
@@ -532,6 +565,18 @@ export function Workspace(props: Props) {
           actionId={dialog.actionId}
           onClose={() => setDialog(dialog.back ? toProfiles : null)}
           onSaved={() => changed("Profile saved", dialog.back ? toProfiles : null)}
+        />
+      )}
+      {dialog?.kind === "resumeWith" && (
+        <ResumeWithDialog
+          project={project}
+          profiles={usable}
+          profileId={(selected ?? usable[0]).id}
+          onRun={(profileId, actionIds) => {
+            setDialog(null);
+            actions.onResume(project, profileId, actionIds);
+          }}
+          onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === "removeProfile" && (

@@ -1,7 +1,7 @@
 //! Resources and launch profiles: what Resume opens, and the checks that come before.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{self, Path, PathBuf},
 };
@@ -12,7 +12,7 @@ use tauri::Url;
 
 use crate::{
     error::{AppError, Result},
-    library::{Library, check_folder, path_text},
+    library::{Library, check_folder, now_ms, path_text},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type)]
@@ -112,7 +112,7 @@ pub struct Command {
     pub folder: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// Passed every check, but nothing has been opened.
@@ -122,7 +122,10 @@ pub enum State {
     /// Windows accepted the request. The app may still be starting.
     Requested,
     Failed,
+    /// Not run because another action was blocked.
     Skipped,
+    /// Left out by the user for this run.
+    Excluded,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +139,39 @@ pub struct LaunchItem {
     pub message: Option<String>,
     /// Set when the command still needs the user's approval.
     pub command: Option<Command>,
+    /// What Windows would be asked to open, once the action passed its checks.
+    pub detail: Option<String>,
+}
+
+/// One action of the last run, as kept for the project: no arguments, no program output.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRecord {
+    pub action_id: i64,
+    pub name: String,
+    pub kind: Kind,
+    pub state: State,
+    pub message: Option<String>,
+}
+
+impl From<&LaunchItem> for RunRecord {
+    fn from(item: &LaunchItem) -> Self {
+        RunRecord {
+            action_id: item.action_id,
+            name: item.name.clone(),
+            kind: item.kind,
+            state: item.state,
+            message: item.message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct LastRun {
+    pub ran_at: i64,
+    pub profile: String,
+    pub items: Json<Vec<RunRecord>>,
 }
 
 const PROFILE_FORMAT: &str = "UnFold launch profile";
@@ -503,6 +539,7 @@ impl Library {
     }
 
     /// Opens the chosen profile, or the default one. Without either, opens the project folder.
+    /// `selected` limits this run to some of the profile's actions; the others are skipped.
     ///
     /// Every action is checked before the first one runs. If any is blocked, nothing opens and
     /// the list comes back for review, unless the user already chose to `run_available`.
@@ -511,9 +548,57 @@ impl Library {
         &self,
         project_id: i64,
         profile_id: Option<i64>,
+        selected: Option<Vec<i64>>,
         run_available: bool,
     ) -> Result<Vec<LaunchItem>> {
         let root = self.accessible_root(project_id).await?;
+        let plan = self.plan(&root, project_id, profile_id, selected).await?;
+        let Some((profile, checks)) = plan else {
+            self.platform.open_folder(&root)?;
+            self.touch(project_id).await?;
+            return Ok(Vec::new());
+        };
+        let blocked = checks.iter().any(|(item, _)| item.state == State::Blocked);
+        if !run_available && (blocked || profile.restored) {
+            return Ok(review(&profile, checks));
+        }
+        let items = self.run(&root, checks).await;
+        if profile.restored {
+            sqlx::query("UPDATE profiles SET restored = 0 WHERE id = ?")
+                .bind(profile.id)
+                .execute(&self.db)
+                .await?;
+        }
+        self.record(project_id, &profile.name, &items, false)
+            .await?;
+        if items.iter().any(|item| item.state == State::Requested) {
+            self.touch(project_id).await?;
+        }
+        Ok(items)
+    }
+
+    /// A dry run of `resume`: the same checks, and nothing opens, runs or changes.
+    pub async fn check_setup(
+        &self,
+        project_id: i64,
+        profile_id: i64,
+        selected: Vec<i64>,
+    ) -> Result<Vec<LaunchItem>> {
+        let root = self.accessible_root(project_id).await?;
+        let plan = self.plan(&root, project_id, Some(profile_id), Some(selected));
+        let (profile, checks) = plan.await?.ok_or(AppError::NotFound)?;
+        Ok(review(&profile, checks))
+    }
+
+    /// The profile and a check of each action in stored order, or `None` when there is no
+    /// profile to run. Actions left out of `selected` are not checked.
+    async fn plan(
+        &self,
+        root: &Path,
+        project_id: i64,
+        profile_id: Option<i64>,
+        selected: Option<Vec<i64>>,
+    ) -> Result<Option<(Profile, Vec<(LaunchItem, Option<Launch>)>)>> {
         let profiles = self.setup(project_id).await?.profiles;
         let profile = match profile_id {
             Some(id) => Some(
@@ -525,37 +610,81 @@ impl Library {
             None => profiles.into_iter().find(|profile| profile.is_default),
         };
         let Some(profile) = profile else {
-            self.platform.open_folder(&root)?;
-            self.touch(project_id).await?;
-            return Ok(Vec::new());
+            return Ok(None);
         };
         if profile.actions.is_empty() {
             return Err(AppError::Invalid("This profile has no actions yet."));
         }
+        if let Some(ids) = &selected {
+            let known: HashSet<i64> = profile.actions.iter().map(|action| action.id).collect();
+            let chosen: HashSet<i64> = ids.iter().copied().collect();
+            // A removed action, or one from another profile, means the choice was made on an older list.
+            if chosen.len() != ids.len() || !chosen.is_subset(&known) {
+                return Err(AppError::Invalid(
+                    "This profile changed since you chose its actions. Check it again.",
+                ));
+            }
+            if chosen.is_empty() {
+                return Err(AppError::Invalid("Choose at least one action to run."));
+            }
+        }
+        let checks = profile
+            .actions
+            .iter()
+            .map(|action| match &selected {
+                Some(ids) if !ids.contains(&action.id) => {
+                    (launch_item(action, State::Excluded), None)
+                }
+                _ => check(root, action),
+            })
+            .collect();
+        Ok(Some((profile, checks)))
+    }
 
-        let checks: Vec<_> = profile.actions.iter().map(|a| check(&root, a)).collect();
-        let blocked = checks.iter().any(|(item, _)| item.state == State::Blocked);
-        if !run_available && (blocked || profile.restored) {
-            let mut items: Vec<_> = checks.into_iter().map(|(item, _)| item).collect();
-            if profile.restored {
-                for item in items.iter_mut().filter(|item| item.state == State::Ready) {
-                    item.message =
-                        Some("This came from a file. Check it before it first runs.".into());
+    /// Keeps what this run did. A retry updates its own actions in the last run of that profile.
+    async fn record(
+        &self,
+        project_id: i64,
+        profile: &str,
+        items: &[LaunchItem],
+        retry: bool,
+    ) -> Result<()> {
+        let mut records: Vec<RunRecord> = items.iter().map(RunRecord::from).collect();
+        let last = self.last_run(project_id).await?;
+        if let Some(last) = last.filter(|last| retry && last.profile == profile) {
+            let mut merged = last.items.0;
+            for record in records {
+                match merged
+                    .iter_mut()
+                    .find(|old| old.action_id == record.action_id)
+                {
+                    Some(old) => *old = record,
+                    None => merged.push(record),
                 }
             }
-            return Ok(items);
+            records = merged;
         }
-        let items = self.run(&root, checks).await;
-        if profile.restored {
-            sqlx::query("UPDATE profiles SET restored = 0 WHERE id = ?")
-                .bind(profile.id)
-                .execute(&self.db)
-                .await?;
-        }
-        if items.iter().any(|item| item.state == State::Requested) {
-            self.touch(project_id).await?;
-        }
-        Ok(items)
+        sqlx::query(
+            "INSERT INTO last_runs (project_id, ran_at, profile, items) VALUES (?, ?, ?, ?)
+             ON CONFLICT (project_id) DO UPDATE
+             SET ran_at = excluded.ran_at, profile = excluded.profile, items = excluded.items",
+        )
+        .bind(project_id)
+        .bind(now_ms())
+        .bind(profile)
+        .bind(Json(records))
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn last_run(&self, project_id: i64) -> Result<Option<LastRun>> {
+        Ok(
+            sqlx::query_as("SELECT ran_at, profile, items FROM last_runs WHERE project_id = ?")
+                .bind(project_id)
+                .fetch_optional(&self.db)
+                .await?,
+        )
     }
 
     /// Runs single actions again, after a failure or when the user asks. The rest stay untouched.
@@ -566,6 +695,15 @@ impl Library {
     ) -> Result<Vec<LaunchItem>> {
         let root = self.accessible_root(project_id).await?;
         let actions = self.actions(project_id).await?;
+        let profile: Option<String> = match actions.iter().find(|a| action_ids.contains(&a.id)) {
+            Some(action) => {
+                sqlx::query_scalar("SELECT name FROM profiles WHERE id = ?")
+                    .bind(action.profile_id)
+                    .fetch_optional(&self.db)
+                    .await?
+            }
+            None => None,
+        };
         let checks: Vec<_> = actions
             .iter()
             .filter(|action| action_ids.contains(&action.id))
@@ -576,7 +714,11 @@ impl Library {
                 "This action is no longer in the profile. Resume again to use the current one.",
             ));
         }
-        Ok(self.run(&root, checks).await)
+        let items = self.run(&root, checks).await;
+        if let Some(profile) = profile {
+            self.record(project_id, &profile, &items, true).await?;
+        }
+        Ok(items)
     }
 
     /// `seen` is what the approval showed. Anything else means the command changed meanwhile.
@@ -663,6 +805,7 @@ impl Library {
         let mut items = Vec::new();
         for (mut item, launch) in checks {
             item.state = match launch {
+                None if item.state == State::Excluded => State::Excluded,
                 None => State::Skipped,
                 Some(launch) => match self.dispatch(root, &launch).await {
                     Ok(()) => State::Requested,
@@ -704,17 +847,33 @@ async fn clear_empty_defaults(db: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Checks one action without opening anything. A blocked action comes back without a launch.
-fn check(root: &Path, action: &Action) -> (LaunchItem, Option<Launch>) {
-    let mut item = LaunchItem {
+fn launch_item(action: &Action, state: State) -> LaunchItem {
+    LaunchItem {
         action_id: action.id,
         name: action.item.name.clone(),
         kind: action.item.kind,
         target: action.item.target.clone(),
-        state: State::Blocked,
+        state,
         message: None,
         command: None,
-    };
+        detail: None,
+    }
+}
+
+/// The checked actions as a list to review. Nothing in it has run.
+fn review(profile: &Profile, checks: Vec<(LaunchItem, Option<Launch>)>) -> Vec<LaunchItem> {
+    let mut items: Vec<_> = checks.into_iter().map(|(item, _)| item).collect();
+    if profile.restored {
+        for item in items.iter_mut().filter(|item| item.state == State::Ready) {
+            item.message = Some("This came from a file. Check it before it first runs.".into());
+        }
+    }
+    items
+}
+
+/// Checks one action without opening anything. A blocked action comes back without a launch.
+fn check(root: &Path, action: &Action) -> (LaunchItem, Option<Launch>) {
+    let mut item = launch_item(action, State::Blocked);
     match resolve(root, &action.item) {
         Err(error) => item.message = Some(error.to_string()),
         Ok(Launch::Start(command))
@@ -726,10 +885,27 @@ fn check(root: &Path, action: &Action) -> (LaunchItem, Option<Launch>) {
         }
         Ok(launch) => {
             item.state = State::Ready;
+            item.detail = describe(action.item.kind, &launch);
             return (item, Some(launch));
         }
     }
     (item, None)
+}
+
+/// What Windows will be asked to open. Command arguments stay in the approval.
+fn describe(kind: Kind, launch: &Launch) -> Option<String> {
+    match launch {
+        Launch::Open(target) => Some(target.clone()),
+        Launch::Folder(folder) => Some(folder.display().to_string()),
+        Launch::Terminal => None,
+        Launch::Start(Command {
+            program, folder, ..
+        }) if kind == Kind::Command => Some(format!("{program} in {folder}")),
+        Launch::Start(Command { program, args, .. }) => Some(match args.as_slice() {
+            [target] => format!("{target} with {program}"),
+            _ => program.clone(),
+        }),
+    }
 }
 
 /// Any change to the program, its arguments or its folder gives different text.
@@ -990,7 +1166,7 @@ mod tests {
 
         async fn resume(&self, profile: Option<i64>, run_available: bool) -> Vec<LaunchItem> {
             self.library
-                .resume(self.project, profile, run_available)
+                .resume(self.project, profile, None, run_available)
                 .await
                 .unwrap()
         }
@@ -1093,7 +1269,7 @@ mod tests {
 
         let moved = bench.dir.path().join("moved");
         fs::rename(&bench.root, &moved).unwrap();
-        let blocked = library.resume(project, None, true).await;
+        let blocked = library.resume(project, None, None, true).await;
         assert!(matches!(blocked, Err(AppError::FolderMissing(_))));
         assert!(bench.requests().is_empty());
 
@@ -1279,7 +1455,7 @@ mod tests {
         assert!(profile.actions.is_empty() && !profile.is_default);
         assert!(
             library
-                .resume(project, Some(profile.id), true)
+                .resume(project, Some(profile.id), None, true)
                 .await
                 .is_err()
         );
@@ -1300,7 +1476,7 @@ mod tests {
 
         library.set_archived(project, true).await.unwrap();
         let actions = vec![saved.actions[0].id];
-        assert!(library.resume(project, None, true).await.is_err());
+        assert!(library.resume(project, None, None, true).await.is_err());
         assert!(library.run_actions(project, actions).await.is_err());
         assert!(library.open_resource(project, resource).await.is_err());
         assert!(bench.requests().is_empty());
@@ -1375,5 +1551,136 @@ mod tests {
             assert!(matches!(error, AppError::ProfileFile(_)), "{error}");
         }
         assert_eq!(library.setup(project).await.unwrap().profiles.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn m4_a_one_time_choice_runs_only_the_selected_actions() {
+        use State::*;
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let notes = path_text(bench.root.join("notes.pdf")).unwrap();
+        let writing = vec![action(Kind::Link, "http://localhost:3000")];
+        let writing = bench.profile(None, "Writing", writing).await;
+        let analysis = vec![
+            action(Kind::File, &notes),
+            action(Kind::App, &bench.outside("editor.exe")),
+            action(Kind::Link, "https://example.org"),
+        ];
+        let analysis = bench.profile(None, "Analysis", analysis).await;
+        let ids: Vec<i64> = analysis.actions.iter().map(|a| a.id).collect();
+        let activity = || async { library.projects().await.unwrap()[0].last_activity_at };
+        let before = activity().await;
+        // The app is left out. The order sent doesn't matter: stored order wins.
+        let chosen = vec![ids[2], ids[0]];
+        let resume = |run_available| {
+            library.resume(
+                project,
+                Some(analysis.id),
+                Some(chosen.clone()),
+                run_available,
+            )
+        };
+
+        // Check setup shows what would open, and opens, records and touches nothing.
+        let checked = library.check_setup(project, analysis.id, chosen.clone());
+        let checked = checked.await.unwrap();
+        assert_eq!(states(&checked), [Ready, Excluded, Ready]);
+        assert_eq!(checked[0].detail.as_deref(), Some(notes.as_str()));
+        assert!(bench.requests().is_empty());
+        assert!(library.last_run(project).await.unwrap().is_none());
+        assert_eq!(activity().await, before);
+
+        // The file goes missing after the check: nothing opens and the new problem shows.
+        fs::rename(bench.root.join("notes.pdf"), bench.root.join("away.pdf")).unwrap();
+        assert_eq!(
+            states(&resume(false).await.unwrap()),
+            [Blocked, Excluded, Ready]
+        );
+        assert!(bench.requests().is_empty());
+        // Running the rest takes the user's choice, and the app stays out.
+        let items = resume(true).await.unwrap();
+        assert_eq!(states(&items), [Skipped, Excluded, Requested]);
+        assert_eq!(bench.requests(), ["open https://example.org/"]);
+
+        let last = library.last_run(project).await.unwrap().unwrap();
+        assert_eq!(last.profile, "Analysis");
+        let kept: Vec<_> = last
+            .items
+            .0
+            .iter()
+            .map(|r| (r.action_id, r.state))
+            .collect();
+        assert_eq!(
+            kept,
+            [(ids[0], Skipped), (ids[1], Excluded), (ids[2], Requested)]
+        );
+        // A retry updates its own action in that record and nothing else.
+        fs::rename(bench.root.join("away.pdf"), bench.root.join("notes.pdf")).unwrap();
+        library.run_actions(project, vec![ids[0]]).await.unwrap();
+        assert_eq!(bench.requests().len(), 1);
+        let last = library.last_run(project).await.unwrap().unwrap();
+        let kept: Vec<_> = last.items.0.iter().map(|r| r.state).collect();
+        assert_eq!(kept, [Requested, Excluded, Requested]);
+
+        // Writing is still the default.
+        bench.resume(None, false).await;
+        assert_eq!(bench.requests(), ["open http://localhost:3000/"]);
+
+        // Choices made on an older list, or on another profile's actions, are refused.
+        let writing_id = writing.actions[0].id;
+        for stale in [vec![writing_id], vec![ids[0], ids[0]], vec![]] {
+            let result = library.resume(project, Some(analysis.id), Some(stale.clone()), true);
+            assert!(matches!(result.await, Err(AppError::Invalid(_))));
+            let result = library.check_setup(project, analysis.id, stale);
+            assert!(matches!(result.await, Err(AppError::Invalid(_))));
+        }
+        assert!(bench.requests().is_empty());
+
+        // Without the project folder, nothing starts.
+        fs::rename(&bench.root, bench.dir.path().join("moved")).unwrap();
+        for run_available in [false, true] {
+            let result = resume(run_available).await;
+            assert!(matches!(result, Err(AppError::FolderMissing(_))));
+        }
+        assert!(
+            library
+                .check_setup(project, analysis.id, chosen.clone())
+                .await
+                .is_err()
+        );
+        assert!(bench.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn m4_moving_a_command_keeps_its_approval_and_editing_it_does_not() {
+        let bench = Bench::new().await;
+        let (library, project) = (&bench.library, bench.project);
+        let mut serve = action(Kind::Command, "site.exe");
+        serve.item.args.0 = vec!["--port".into(), "3000".into()];
+        let link = action(Kind::Link, "http://localhost:3000");
+        let saved = bench.profile(None, "Development", vec![serve, link]).await;
+        let id = saved.actions[0].id;
+        let review = bench.resume(None, false).await.remove(0);
+        library
+            .approve_command(project, id, review.command.unwrap())
+            .await
+            .unwrap();
+
+        // Moved below the link, unchanged: still approved, and it runs second.
+        let mut actions: Vec<_> = saved.actions.into_iter().map(edit).collect();
+        actions.reverse();
+        let saved = bench.profile(Some(saved.id), "Development", actions).await;
+        let items = bench.resume(None, false).await;
+        assert_eq!(states(&items), [State::Requested, State::Requested]);
+        let start = r"start Été à Paris\site.exe|--port|3000";
+        assert_eq!(bench.requests(), ["open http://localhost:3000/", start]);
+
+        // A new argument needs a new approval.
+        let mut actions: Vec<_> = saved.actions.into_iter().map(edit).collect();
+        actions[1].item.args.0[1] = "4000".into();
+        bench.profile(Some(saved.id), "Development", actions).await;
+        let items = bench.resume(None, false).await;
+        assert!(items[1].command.is_some());
+        assert!(bench.requests().is_empty());
     }
 }

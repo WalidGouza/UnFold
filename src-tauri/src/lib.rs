@@ -12,7 +12,7 @@ use std::{
 };
 
 use error::Result;
-use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
+use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use settings::{BackupSummary, Settings};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
@@ -151,9 +151,29 @@ async fn resume_project(
     library: State<'_, Library>,
     project_id: i64,
     profile_id: Option<i64>,
+    action_ids: Option<Vec<i64>>,
     run_available: bool,
 ) -> Result<Vec<LaunchItem>> {
-    library.resume(project_id, profile_id, run_available).await
+    library
+        .resume(project_id, profile_id, action_ids, run_available)
+        .await
+}
+
+#[tauri::command]
+async fn check_setup(
+    library: State<'_, Library>,
+    project_id: i64,
+    profile_id: i64,
+    action_ids: Vec<i64>,
+) -> Result<Vec<LaunchItem>> {
+    library
+        .check_setup(project_id, profile_id, action_ids)
+        .await
+}
+
+#[tauri::command]
+async fn last_run(library: State<'_, Library>, project_id: i64) -> Result<Option<LastRun>> {
+    library.last_run(project_id).await
 }
 
 #[tauri::command]
@@ -419,6 +439,8 @@ pub fn run() {
             open_folder,
             open_terminal,
             resume_project,
+            check_setup,
+            last_run,
             run_actions,
             approve_command,
             get_setup,

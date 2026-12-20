@@ -333,7 +333,7 @@ mod tests {
             actions,
         };
         library.save_profile(id, None, form).await.unwrap();
-        let review = library.resume(id, None, false).await.unwrap();
+        let review = library.resume(id, None, None, false).await.unwrap();
         let action = review[0].action_id;
         library
             .approve_command(id, action, review[0].command.clone().unwrap())
@@ -405,13 +405,13 @@ mod tests {
         );
 
         // Restored actions wait for a review, and the command for a new approval.
-        let review = library.resume(id, None, false).await.unwrap();
+        let review = library.resume(id, None, None, false).await.unwrap();
         let states: Vec<_> = review.iter().map(|item| item.state).collect();
         assert_eq!(states, [State::Blocked, State::Ready]);
         assert!(review[0].command.is_some() && review[1].message.is_some());
-        library.resume(id, None, true).await.unwrap();
+        library.resume(id, None, None, true).await.unwrap();
         assert_eq!(platform.calls().len(), 1, "only the link ran");
-        let again = library.resume(id, None, false).await.unwrap();
+        let again = library.resume(id, None, None, false).await.unwrap();
         assert!(again[1].message.is_none(), "one review is enough");
     }
 }

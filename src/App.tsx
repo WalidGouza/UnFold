@@ -38,7 +38,7 @@ const navigation = [
 ] as const;
 
 /** What the last Resume did, or why it stopped. */
-export type Launch = { profileId: number | null; items: LaunchItem[] };
+export type Launch = { profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
 
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -266,26 +266,27 @@ export function App() {
     setResuming(false);
   }
 
-  function resume(projectId: number, profileId: number | null = null, runAvailable = false) {
+  function resume(projectId: number, profileId: number | null = null, runAvailable = false, actionIds: number[] | null = null) {
     if (resuming) return;
     openProject(projectId);
     launching(projectId, async () => ({
       profileId,
-      items: await api.resumeProject(projectId, profileId, runAvailable),
+      actionIds,
+      items: await api.resumeProject(projectId, profileId, runAvailable, actionIds),
     }));
   }
 
   /** Runs only these actions, and leaves the other results as they are. */
-  async function runAgain(projectId: number, { profileId, items }: Launch, actionIds: number[]): Promise<Launch> {
+  async function runAgain(projectId: number, launch: Launch, actionIds: number[]): Promise<Launch> {
     const again = await api.runActions(projectId, actionIds);
-    return { profileId, items: items.map((item) => again.find((a) => a.actionId === item.actionId) ?? item) };
+    return { ...launch, items: launch.items.map((item) => again.find((a) => a.actionId === item.actionId) ?? item) };
   }
 
   const project = projects?.find((p) => p.id === openId);
 
   const actions: ProjectActions = {
     onOpen: ({ id }) => openProject(id),
-    onResume: ({ id }, profileId) => resume(id, profileId),
+    onResume: ({ id }, profileId, actionIds) => resume(id, profileId, false, actionIds),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
     onTrack: ({ id }, on) =>
@@ -443,14 +444,14 @@ export function App() {
             actions={actions}
             run={run}
             launch={launch}
-            onRunAvailable={() => resume(project.id, launch!.profileId, true)}
+            onRunAvailable={() => resume(project.id, launch!.profileId, true, launch!.actionIds)}
             onRun={(actionIds) => launching(project.id, () => runAgain(project.id, launch!, actionIds))}
             onApprove={({ actionId, command }) =>
               launching(project.id, async () => {
                 await api.approveCommand(project.id, actionId, command!);
-                const { profileId, items } = launch!;
+                const { profileId, actionIds, items } = launch!;
                 if (!isReview(items)) return runAgain(project.id, launch!, [actionId]);
-                return { profileId, items: await api.resumeProject(project.id, profileId, false) };
+                return { ...launch!, items: await api.resumeProject(project.id, profileId, false, actionIds) };
               })
             }
             onCloseLaunch={() => setLaunch(null)}

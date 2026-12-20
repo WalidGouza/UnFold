@@ -752,7 +752,7 @@ pub(crate) mod tests {
         library.checkpoints(id).await.unwrap();
         assert!(platform.calls().is_empty());
 
-        library.resume(id, None, false).await.unwrap();
+        library.resume(id, None, None, false).await.unwrap();
         assert_eq!(platform.calls(), [("folder", root)]);
         assert!(library.projects().await.unwrap()[0].last_activity_at > 1);
     }
@@ -964,7 +964,7 @@ pub(crate) mod tests {
         fs::remove_dir(&root).unwrap();
 
         assert!(matches!(
-            library.resume(id, None, false).await,
+            library.resume(id, None, None, false).await,
             Err(AppError::FolderMissing(_))
         ));
         assert!(matches!(
@@ -986,7 +986,7 @@ pub(crate) mod tests {
             .update_project(id, new_project(&moved))
             .await
             .unwrap();
-        library.resume(id, None, false).await.unwrap();
+        library.resume(id, None, None, false).await.unwrap();
         assert_eq!(platform.calls(), [("folder", moved.clone())]);
 
         let other = folder(&dir, "other");
@@ -1097,7 +1097,7 @@ pub(crate) mod tests {
         library.set_favorite(id, true).await.unwrap();
         library.set_archived(id, true).await.unwrap();
         for blocked in [
-            library.resume(id, None, false).await.map(drop),
+            library.resume(id, None, None, false).await.map(drop),
             library.open_folder(id).await,
             library.open_terminal(id).await,
             library.set_favorite(id, false).await,
