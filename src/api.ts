@@ -18,6 +18,8 @@ export type Project = {
   cover: number;
   favorite: boolean;
   archived: boolean;
+  /** The user agreed to compare chosen files at each checkpoint. */
+  trackChanges: boolean;
   lastActivityAt: number;
   /** Place in the Pinned strip, 1 to 3. */
   pin: number | null;
@@ -61,7 +63,11 @@ export type Item = {
   folder: string;
 };
 
-export type Resource = Item & { id: number; problem: string | null };
+export type Resource = Item & { id: number; problem: string | null; tracked: boolean };
+
+/** Size and date only: the same values can't prove the content is the same. */
+export type Change = "metadataChanged" | "noMetadataChange" | "missing" | "unavailable" | "noBaseline";
+export type FileChange = { resourceId: number; name: string; change: Change };
 export type Action = Item & { id: number; resourceId: number | null };
 export type ActionForm = Item & { id: number | null; resourceId: number | null };
 export type Profile = { id: number; name: string; isDefault: boolean; actions: Action[] };
@@ -162,6 +168,11 @@ export const api = {
   approveCommand: (projectId: number, actionId: number, seen: Command) =>
     invoke<void>("approve_command", { projectId, actionId, seen }),
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
+  setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
+  setResourceTracked: (projectId: number, resourceId: number, tracked: boolean) =>
+    invoke<void>("set_resource_tracked", { projectId, resourceId, tracked }),
+  /** Reads the size and date of the tracked files only. Never moves the baseline. */
+  checkChanges: (projectId: number) => invoke<FileChange[]>("check_changes", { projectId }),
   saveResource: (projectId: number, resourceId: number | null, item: Item) =>
     invoke<void>("save_resource", { projectId, resourceId, item }),
   removeResource: (projectId: number, resourceId: number, replacement: number | null, removeActions: boolean) =>

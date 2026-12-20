@@ -47,6 +47,8 @@ pub struct Resource {
     /// Why it can't be opened right now.
     #[sqlx(skip)]
     pub problem: Option<String>,
+    /// Its size and date are compared at each checkpoint, if the project allows it.
+    pub tracked: bool,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -206,7 +208,8 @@ impl Library {
         sqlx::query(
             "INSERT INTO resources (id, project_id, name, kind, target, app) VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE
-                SET name = excluded.name, kind = excluded.kind, target = excluded.target, app = excluded.app",
+                SET name = excluded.name, kind = excluded.kind, target = excluded.target, app = excluded.app,
+                    tracked = iif(excluded.kind = 'file', resources.tracked, 0)",
         )
         .bind(resource_id)
         .bind(project_id)
@@ -623,13 +626,14 @@ impl Library {
                 id,
                 problem: resolve(folder, &item).err().map(|error| error.to_string()),
                 item,
+                tracked: false,
             })
             .collect())
     }
 
     async fn resources(&self, project_id: i64) -> Result<Vec<Resource>> {
         Ok(sqlx::query_as(
-            "SELECT id, name, kind, target, app, '[]' AS args, '' AS folder
+            "SELECT id, name, kind, target, app, '[]' AS args, '' AS folder, tracked
              FROM resources WHERE project_id = ? ORDER BY id",
         )
         .bind(project_id)
@@ -784,7 +788,7 @@ fn start(program: String, args: Vec<String>) -> Result<Launch> {
 }
 
 /// Joining an absolute path replaces the root, so both stored forms go through here.
-fn locate(root: &Path, stored: &str) -> PathBuf {
+pub(crate) fn locate(root: &Path, stored: &str) -> PathBuf {
     root.join(stored).components().collect()
 }
 

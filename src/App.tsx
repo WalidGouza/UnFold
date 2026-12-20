@@ -288,6 +288,12 @@ export function App() {
     onResume: ({ id }, profileId) => resume(id, profileId),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
+    onTrack: ({ id }, on) =>
+      saveThenReload(
+        () => api.setTracking(id, on),
+        on ? "Change tracking on. Pick the files to compare." : "Change tracking off",
+        id,
+      ),
     onPin: (project) => {
       const ids = pinned.map(({ id }) => id);
       if (project.pin) saveThenReload(() => api.setPins(ids.filter((id) => id !== project.id)), "Unpinned");

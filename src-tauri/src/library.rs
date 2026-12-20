@@ -14,6 +14,7 @@ use sqlx::{
 };
 
 use crate::{
+    changes::save_baselines,
     error::{AppError, Result},
     platform::Platform,
     settings::Terminal,
@@ -61,6 +62,8 @@ pub struct Project {
     pub cover: i64,
     pub favorite: bool,
     pub archived: bool,
+    /// The user agreed to compare the size and date of chosen files at each checkpoint.
+    pub track_changes: bool,
     pub last_activity_at: i64,
     /// Place in the Pinned strip, 1 to 3. Archiving removes it.
     pub pin: Option<i64>,
@@ -264,7 +267,7 @@ impl Library {
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
         Ok(sqlx::query_as(
-            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived,
+            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes,
                     p.last_activity_at, p.pin, p.category_id, c.name AS category_name, c.color AS category_color,
                     k.progress, k.next_step
              FROM projects p
@@ -442,7 +445,9 @@ impl Library {
         if pin != Pin::No && decision.is_empty() {
             return Err(AppError::Invalid("Write the decision to pin it."));
         }
-        self.active_root(project_id).await?;
+        let root = self.active_root(project_id).await?;
+        // Read before the transaction takes the only connection. A file that can't be read doesn't stop the save.
+        let stamps = self.stamps(project_id, &root).await?;
         let now = now_ms();
         let mut tx = self.db.begin().await?;
         sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
@@ -458,7 +463,8 @@ impl Library {
                 .await?;
         }
         let texts = [progress, next_step, decision];
-        insert_checkpoint(&mut tx, project_id, texts, pin != Pin::No, now).await?;
+        let id = insert_checkpoint(&mut tx, project_id, texts, pin != Pin::No, now).await?;
+        save_baselines(&mut tx, id, stamps).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -541,8 +547,8 @@ async fn insert_checkpoint(
     [progress, next_step, decision]: [&str; 3],
     pinned: bool,
     now: i64,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<i64> {
+    let result = sqlx::query(
         "INSERT INTO checkpoints (project_id, progress, next_step, decision, decision_pinned, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
@@ -554,7 +560,7 @@ async fn insert_checkpoint(
     .bind(now)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(result.last_insert_rowid())
 }
 
 /// An UPDATE or DELETE that matched no row means the project is gone.
@@ -656,6 +662,10 @@ pub(crate) mod tests {
                 return Err(io::Error::other("The app is damaged."));
             }
             Ok(())
+        }
+        fn stamp(&self, file: &Path) -> crate::changes::Stamp {
+            self.calls_mut().push(("stamp", file.into()));
+            crate::platform::read_stamp(file)
         }
     }
 

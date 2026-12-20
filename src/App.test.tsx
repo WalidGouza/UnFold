@@ -39,6 +39,7 @@ const storefront: Project = {
   cover: 0,
   favorite: false,
   archived: false,
+  trackChanges: false,
   lastActivityAt: Date.now(),
   pin: null,
   progress: "Registration works",
@@ -73,7 +74,7 @@ beforeEach(() => {
       layout: "grid",
     }),
     preview_relink: () => [
-      { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null },
+      { ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null, tracked: false },
       {
         ...link(2, "Budget"),
         kind: "file",
@@ -677,7 +678,7 @@ test("A09: a command shows everything it runs, and cancelling never approves it"
 });
 
 test("a profile is built from a resource and a new link, reordered, and saved once", async () => {
-  setup.resources = [{ ...link(7, "Course page"), problem: null }];
+  setup.resources = [{ ...link(7, "Course page"), problem: null, tracked: false }];
   render(<App />);
   await openWorkspace();
   await userEvent.click(
@@ -721,7 +722,7 @@ test("a profile is built from a resource and a new link, reordered, and saved on
 
 test("removing a used resource names the profiles and needs a choice", async () => {
   setup = {
-    resources: [{ ...link(7, "Course page"), problem: null }],
+    resources: [{ ...link(7, "Course page"), problem: null, tracked: false }],
     profiles: [
       {
         id: 1,
@@ -1024,4 +1025,33 @@ test("M2: three pins at most, the fourth asks which to replace, and order is man
   await userEvent.click(dialog.getByRole("button", { name: "Pin Delta" }));
   await waitFor(() => expect(calls("set_pins").pop()).toEqual(["set_pins", { projectIds: [1, 4, 3] }]));
   expect([...calls("resume_project"), ...calls("save_checkpoint")]).toEqual([]);
+});
+
+test("M3: tracking needs consent, and Check changes reads only on request and launches nothing", async () => {
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Track file changes" }));
+  await waitFor(() => expect(calls("set_tracking")).toEqual([["set_tracking", { projectId: 1, on: true }]]));
+  cleanup();
+
+  commands.list_projects = () => [{ ...storefront, trackChanges: true }];
+  setup.resources = [{ ...link(1, "Notes"), kind: "file", target: "notes.pdf", problem: null, tracked: false }];
+  commands.check_changes = () => [
+    { resourceId: 1, name: "Notes", change: "metadataChanged" },
+    { resourceId: 2, name: "Data", change: "missing" },
+  ];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(await screen.findByRole("button", { name: "Track changes of Notes", pressed: false }));
+  await waitFor(() =>
+    expect(calls("set_resource_tracked")).toEqual([["set_resource_tracked", { projectId: 1, resourceId: 1, tracked: true }]]),
+  );
+  expect(calls("check_changes")).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+  const list = within(await screen.findByRole("list", { name: "Changes since the last checkpoint" }));
+  expect(list.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    expect.stringMatching(/^Notes.*Metadata changed$/),
+    expect.stringMatching(/^Data.*Missing$/),
+  ]);
+  expect([...calls("resume_project"), ...calls("open_resource"), ...calls("save_checkpoint")]).toEqual([]);
 });

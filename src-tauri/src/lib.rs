@@ -1,3 +1,4 @@
+mod changes;
 mod error;
 mod launch;
 mod library;
@@ -94,6 +95,31 @@ async fn save_checkpoint(
     library
         .save_checkpoint(project_id, &progress, &next_step, status, &decision, pin)
         .await
+}
+
+#[tauri::command]
+async fn set_tracking(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
+    library.set_tracking(project_id, on).await
+}
+
+#[tauri::command]
+async fn set_resource_tracked(
+    library: State<'_, Library>,
+    project_id: i64,
+    resource_id: i64,
+    tracked: bool,
+) -> Result<()> {
+    library
+        .set_resource_tracked(project_id, resource_id, tracked)
+        .await
+}
+
+#[tauri::command]
+async fn check_changes(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<Vec<changes::FileChange>> {
+    library.check_changes(project_id).await
 }
 
 #[tauri::command]
@@ -382,6 +408,9 @@ pub fn run() {
             update_project,
             set_favorite,
             set_pins,
+            set_tracking,
+            set_resource_tracked,
+            check_changes,
             set_decision_pinned,
             set_archived,
             remove_project,

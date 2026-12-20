@@ -10,6 +10,8 @@ export type ProjectActions = {
   onFavorite: (project: Project) => void;
   /** Pins or unpins it above the library. Independent of favorites. */
   onPin: (project: Project) => void;
+  /** Turns change tracking on or off. Off forgets every baseline. */
+  onTrack: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;
   onRemove: (project: Project) => void;

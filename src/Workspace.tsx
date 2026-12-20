@@ -1,6 +1,6 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Checkpoint, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
@@ -17,6 +17,14 @@ type OpenDialog =
   | { kind: "removeResource"; resource: Resource }
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
   | { kind: "removeProfile"; profile: Profile };
+
+const changeText: Record<Change, [string, string]> = {
+  metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
+  noMetadataChange: ["No metadata change", "Same size and date as at the last checkpoint."],
+  missing: ["Missing", "It's no longer in its folder."],
+  unavailable: ["Unavailable", "Its folder or drive can't be reached."],
+  noBaseline: ["No baseline", "Save a checkpoint to compare from there."],
+};
 
 type Props = {
   project: Project;
@@ -47,6 +55,8 @@ export function Workspace(props: Props) {
   /** A profile picked for the next launch only. */
   const [chosenId, setChosenId] = useState<number>();
   const [historyText, setHistoryText] = useState("");
+  /** The last on-demand check. A new checkpoint or setup makes it stale. */
+  const [changes, setChanges] = useState<FileChange[] | null>(null);
   const [decisionsOnly, setDecisionsOnly] = useState(false);
   /** What to unfold or focus once it is in the page. */
   const [goal, setGoal] = useState<{ kind: string; id: number | null } | null>(null);
@@ -107,6 +117,8 @@ export function Workspace(props: Props) {
       setCheckpoints(await api.listCheckpoints(project.id));
       notify(pinned ? "Decision pinned" : "Decision unpinned");
     }, project.id);
+
+  useEffect(() => setChanges(null), [setup, project.lastActivityAt, project.trackChanges]);
 
   // Once something was launched, Resume goes back to the default.
   useEffect(() => {
@@ -403,6 +415,22 @@ export function Workspace(props: Props) {
                 </span>
                 {!project.archived && (
                   <div className="tools">
+                    {project.trackChanges && resource.kind === "file" && (
+                      <button
+                        title={resource.tracked ? "Stop comparing this file" : "Compare this file at each checkpoint"}
+                        aria-label={`Track changes of ${resource.name}`}
+                        aria-pressed={resource.tracked}
+                        className={resource.tracked ? "on" : ""}
+                        onClick={() =>
+                          run(async () => {
+                            await api.setResourceTracked(project.id, resource.id, !resource.tracked);
+                            setSetup(await api.getSetup(project.id));
+                          }, project.id)
+                        }
+                      >
+                        <Eye />
+                      </button>
+                    )}
                     <button
                       title="Open"
                       aria-label={`Open ${resource.name}`}
@@ -415,6 +443,46 @@ export function Workspace(props: Props) {
               </li>
             ))}
           </ul>
+          {!project.archived && (
+            <div className="changes">
+              <h3>Changes since the last checkpoint</h3>
+              {project.trackChanges ? (
+                <>
+                  {!resources.some(({ tracked }) => tracked) && (
+                    <p>Pick files with the eye button. Their size and date are kept with each checkpoint.</p>
+                  )}
+                  {changes && (
+                    <ul className="rows" aria-label="Changes since the last checkpoint">
+                      {changes.map(({ resourceId, name, change }) => (
+                        <li key={resourceId} className={change}>
+                          <span>
+                            <b>{name}</b>
+                            <small>{changeText[change][1]}</small>
+                          </span>
+                          <em>{changeText[change][0]}</em>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p role="status" className="sr-only">
+                    {changes && (changes.length === 1 ? "1 file checked" : `${changes.length} files checked`)}
+                  </p>
+                  <div className="flex">
+                    <button onClick={() => run(async () => setChanges(await api.checkChanges(project.id)), project.id)}>
+                      Check changes
+                    </button>
+                    <button onClick={() => actions.onTrack(project, false)}>Stop tracking</button>
+                  </div>
+                  <small>Same size and date can’t prove a file is unchanged. UnFold never reads what’s inside.</small>
+                </>
+              ) : (
+                <>
+                  <p>Compare the size and date of files you pick with your last checkpoint. Only those files are read, and never what’s inside.</p>
+                  <button onClick={() => actions.onTrack(project, true)}>Track file changes</button>
+                </>
+              )}
+            </div>
+          )}
         </section>
       </div>
 

@@ -239,6 +239,14 @@ section.line code { min-width: 110px; }
 .decision .link:hover { color: var(--text); text-decoration: underline; }
 .decision p { margin: 8px 0; }
 .filters input { flex: 1; min-width: 0; }
+.changes { display: grid; gap: 12px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+.changes h3, .changes p { margin: 0; }
+.changes > button { justify-self: start; }
+.changes p { font-size: 15px; }
+.changes small { color: var(--sub); }
+.changes em { flex: none; font-style: normal; font-size: 13px; font-weight: 550; color: var(--sub); }
+.changes .metadataChanged em { color: var(--accent); }
+.changes :is(.missing, .unavailable) em { color: var(--alert); }
 .filters button { flex: none; }
 section.pinned { margin-top: 30px; padding: 0; background: none; border: 0; box-shadow: none; }
 .pinned h2 { margin: 0 0 14px; }
