@@ -1253,3 +1253,51 @@ test("M6: without a runtime the chosen notes stay, and Stop discards a late answ
   await dialog.findByRole("button", { name: "Write recap" });
   expect(dialog.queryByText("Too late.")).toBeNull();
 });
+
+test("M6.5: no repository panel or status scan for an ordinary project", async () => {
+  commands.repository_marker = () => false;
+  render(<App />);
+  await openWorkspace();
+  await waitFor(() => expect(calls("repository_marker")).toHaveLength(1));
+  expect(screen.queryByRole("region", { name: "Repository" })).toBeNull();
+  expect(calls("repository_report")).toHaveLength(0);
+});
+
+test("M6.5: inspect on demand, retry and select subjects without passing paths to AI", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.repository_marker = () => true;
+  commands.repository_report = () => {
+    throw { kind: "invalid", message: "Could not inspect." };
+  };
+  const commits = [
+    { id: "b123456", subject: "Update dialogs", date: "2026-12-21" },
+    { id: "f123456", subject: "Add panel", date: "2026-12-20" },
+  ];
+  commands.git_history = () => ({ branch: "main", commits });
+  commands.catch_me_up = () => [];
+  render(<App />);
+  await openWorkspace();
+  const panel = within(await screen.findByRole("region", { name: "Repository" }));
+  expect(calls("repository_report")).toHaveLength(0);
+  await userEvent.click(panel.getByText("Check Git"));
+  await panel.findByText("Could not inspect.");
+  commands.repository_report = () => ({
+    branch: "main",
+    commits: commits.map(c => ({ ...c, id: c.id.padEnd(40, "0"), timestamp: 100 })),
+    changes: [{ path: "private notes.txt", staged: true, unstaged: true }],
+    total: 1, staged: 1, unstaged: 1, untracked: 0, unreadable: 0, conflicts: 0,
+  });
+  await userEvent.click(panel.getByText("Retry"));
+  await userEvent.click(await panel.findByText("Changes"));
+  panel.getByText("private notes.txt");
+  panel.getByText("Staged · Unstaged");
+  expect(calls("repository_report")[1]).toEqual(["repository_report", { projectId: 1 }]);
+  await userEvent.click(panel.getByText("Commit history"));
+  await userEvent.click(panel.getByRole("checkbox", { name: /Add panel/ }));
+  await userEvent.click(panel.getByText(/Review in Catch me up/));
+  const dialog = within(await screen.findByRole("dialog", { name: "Catch me up" }));
+  await dialog.findByText("Branch: main");
+  expect(calls("catch_me_up")).toHaveLength(0);
+  await userEvent.click(dialog.getByText("Write recap"));
+  expect(calls("catch_me_up")).toEqual([["catch_me_up", { projectId: 1, checkpointIds: [1], commitIds: ["f123456"] }]]);
+});

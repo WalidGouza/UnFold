@@ -2,6 +2,7 @@ import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Cop
 import { useEffect, useRef, useState } from "react";
 import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
+import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
 import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
@@ -19,7 +20,7 @@ type OpenDialog =
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
   | { kind: "removeProfile"; profile: Profile }
   | { kind: "resumeWith" }
-  | { kind: "recap" };
+  | { kind: "recap"; selected?: string[] };
 
 const changeText: Record<Change, [string, string]> = {
   metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
@@ -259,6 +260,13 @@ export function Workspace(props: Props) {
         )}
       </section>
 
+      {!project.archived && (
+        <RepositoryPanel
+          key={JSON.stringify([project.id, project.rootPath])}
+          projectId={project.id}
+          onRecap={props.model ? (selected) => setDialog({kind:"recap",selected}) : undefined}
+        />
+      )}
       <div className="columns">
         <section>
           <h2>
@@ -585,7 +593,7 @@ export function Workspace(props: Props) {
         />
       )}
       {dialog?.kind === "recap" && props.model && (
-        <CatchMeUpDialog projectId={project.id} checkpoints={checkpoints} model={props.model} onClose={() => setDialog(null)} />
+        <CatchMeUpDialog selected={dialog.selected} projectId={project.id} checkpoints={checkpoints} model={props.model} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "removeProfile" && (
         <RemoveProfileDialog

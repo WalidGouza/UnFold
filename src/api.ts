@@ -111,6 +111,17 @@ export type Settings = {
 /** One generated sentence and the checkpoints it cites. */
 export type Statement = { text: string; sources: number[]; commits?: string[] };
 export type Commit = { id: string; date: string; subject: string };
+export type RepositoryReport = {
+  branch: string | null;
+  commits: { id: string; timestamp: number; subject: string }[];
+  changes: { path: string; staged: boolean; unstaged: boolean; conflict: boolean; untracked: boolean; unreadable: boolean }[];
+  total: number;
+  staged: number;
+  unstaged: number;
+  conflicts: number;
+  untracked: number;
+  unreadable: number;
+};
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -169,6 +180,8 @@ export function toAppError(error: unknown): AppError {
 }
 
 export const api = {
+  repositoryMarker: (projectId: number) => invoke<boolean>("repository_marker", { projectId }),
+  repositoryReport: (projectId: number) => invoke<RepositoryReport>("repository_report", { projectId }),
   listCategories: () => invoke<Category[]>("list_categories"),
   /** Reads names, next steps, notes, resources and profiles saved in UnFold. Changes nothing. */
   search: (text: string, archived: boolean) => invoke<Hit[]>("search", { text, archived }),

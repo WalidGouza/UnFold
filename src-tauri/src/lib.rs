@@ -4,6 +4,7 @@ mod launch;
 mod library;
 mod platform;
 mod recap;
+mod repository;
 mod search;
 mod settings;
 mod templates;
@@ -60,6 +61,21 @@ async fn catch_me_up(
     library
         .catch_me_up(project_id, checkpoint_ids, commit_ids)
         .await
+}
+
+#[tauri::command]
+async fn repository_marker(library: State<'_, Library>, project_id: i64) -> Result<bool> {
+    let root = library.active_root(project_id).await?;
+    tauri::async_runtime::spawn_blocking(move || repository::marker(Path::new(&root)))
+        .await.map_err(|_| error::AppError::Git("Could not check the project folder.".into()))
+}
+
+#[tauri::command]
+async fn repository_report(library: State<'_, Library>, project_id: i64) -> Result<repository::Report> {
+    let root = library.active_root(project_id).await?;
+    tauri::async_runtime::spawn_blocking(move || repository::inspect(Path::new(&root)))
+        .await.map_err(|_| error::AppError::Git("Git inspection interrupted.".into()))?
+        .map_err(error::AppError::Git)
 }
 
 /// Reads the branch and latest commit subjects with `git`, only when the user asks.
@@ -503,6 +519,8 @@ pub fn run() {
             create_project,
             catch_me_up,
             git_history,
+            repository_marker,
+            repository_report,
             stop_recap,
             list_templates,
             template_draft,

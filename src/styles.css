@@ -435,3 +435,18 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .recap details { margin-top: 4px; color: var(--sub); }
 .recap summary { display: flex; gap: 4px; font-weight: 500; font-size: 0.9em; }
 .recap summary::after { margin-left: auto; font-size: 18px; }
+
+/* Local repository, opened on demand. */
+.repository { display:grid; gap:12px; margin-bottom:18px; padding:18px 22px; }
+.repository h2 svg, .git-facts svg { color:var(--accent); }
+.repository .line, .repository .flex, .git-facts, .git-counts { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.repository button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
+.repository > button { justify-self:start; }
+.git-facts strong, .git-items label { display:flex; align-items:center; gap:7px; overflow-wrap:anywhere; }
+.git-facts span { color:var(--sub); overflow-wrap:anywhere; }
+.git-counts span { border-radius:12px; background:var(--fill); padding:8px 13px; font-size:14px; }
+.git-counts b { font-size:16px; padding-right:4px; }
+.git-items { max-height:276px; overflow:auto; padding:0; margin:0; list-style:none; }
+.git-items li { display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; padding:10px 4px; border-bottom:1px solid var(--line); }
+.git-items input { accent-color:var(--accent); width:17px; height:17px; flex:none; }
+.git-items code { white-space:pre-wrap; }

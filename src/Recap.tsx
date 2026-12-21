@@ -4,6 +4,7 @@ import { FormDialog } from "./Dialog";
 import { Time } from "./ui";
 
 type Props = {
+  selected?: string[];
   projectId: number;
   /** Newest first, as the history shows them. */
   checkpoints: Checkpoint[];
@@ -41,7 +42,7 @@ function Note({ checkpoint }: { checkpoint: Checkpoint }) {
  * Shows exactly what goes to the local model before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function CatchMeUpDialog({ projectId, checkpoints, model, onClose }: Props) {
+export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, selected }: Props) {
   const offered = checkpoints.slice(0, 3);
   const [chosen, setChosen] = useState(() => new Set(offered.map(({ id }) => id)));
   const [recap, setRecap] = useState<Statement[] | null>(null);
@@ -76,6 +77,22 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose }: Prop
     return next;
   }
 
+  // Re-read through the existing recap API. Never send the status paths or raw report.
+  useEffect(() => {
+    if (!selected?.length) return;
+    let current = true;
+    api.gitHistory(projectId).then((history) => {
+      if (!current) return;
+      const matched = history.commits.filter(c => selected.some(id => id.startsWith(c.id)));
+      setGit(history);
+      setChosenCommits(new Set(matched.map(c => c.id)));
+      if (matched.length !== selected.length) setGitProblem("Some selections left the recent history. Review the list before writing.");
+    }).catch(error => { if (current) setGitProblem(toAppError(error).message); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [projectId, selected]);
+  const [loading,setLoading] = useState(!!selected?.length);
+
   async function readGit() {
     setGitProblem(null);
     try {
@@ -89,7 +106,7 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose }: Prop
   }
 
   async function write() {
-    if (writing || !anything) return;
+    if (loading || writing || !anything) return;
     const mine = ++run.current;
     setWriting(true);
     setRecap(null);
@@ -130,7 +147,7 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose }: Prop
       </fieldset>
       <fieldset className="checklist" disabled={writing}>
         <legend>Commits sent to {model}</legend>
-        {git ? (
+        {loading ? <small role="status">Checking recent commits…</small> : git ? (
           <>
             <small>Branch: {git.branch ?? "none checked out"}</small>
             {git.commits.map((commit) => (
@@ -164,7 +181,7 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose }: Prop
             Stop
           </button>
         ) : (
-          <button type="button" aria-disabled={!anything} onClick={write}>
+          <button type="button" aria-disabled={loading || !anything} onClick={write}>
             Write recap
           </button>
         )}
