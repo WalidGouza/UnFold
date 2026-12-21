@@ -53,7 +53,7 @@ pub enum Layout {
 }
 
 /// A missing field takes its default, so an older backup or a newer setting never breaks loading.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: Theme,
@@ -61,6 +61,24 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub terminal: Terminal,
     pub layout: Layout,
+    /// Catch me up stays hidden until the user turns it on.
+    pub ai_recap: bool,
+    /// A model already downloaded into the local runtime.
+    pub ai_model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            lighting: Lighting::default(),
+            reduce_motion: false,
+            terminal: Terminal::default(),
+            layout: Layout::default(),
+            ai_recap: false,
+            ai_model: "qwen3:4b".into(),
+        }
+    }
 }
 
 const FORMAT: &str = "UnFold backup";

@@ -429,3 +429,9 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .reduce-motion *, .reduce-motion ::backdrop { transition: none !important; animation: none !important; }
 .fit { display: grid; gap: 8px; }
 .fit .rows li > .path, .fit .rows li > label:not(.choice) { flex-basis: 100%; }
+.note dl { margin-top: 6px; }
+.recap { display: grid; gap: 8px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 14px; }
+.recap ul { display: grid; gap: 10px; margin: 0; padding-left: 18px; }
+.recap details { margin-top: 4px; color: var(--sub); }
+.recap summary { display: flex; gap: 4px; font-weight: 500; font-size: 0.9em; }
+.recap summary::after { margin-left: auto; font-size: 18px; }

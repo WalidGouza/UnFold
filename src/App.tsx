@@ -443,6 +443,7 @@ export function App() {
           <Workspace
             key={project.id}
             project={project}
+            model={settings.aiRecap ? settings.aiModel : null}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
             target={target}
             resuming={resuming}

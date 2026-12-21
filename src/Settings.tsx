@@ -151,6 +151,37 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
         </label>
       </section>
 
+      <section aria-labelledby="ai">
+        <h2 id="ai">Local AI</h2>
+        <label className="setting">
+          <Sparkles aria-hidden />
+          <span>
+            <b>Catch me up</b>
+            <small>
+              A short recap of the notes you choose, written by a model on this computer. Needs Ollama, installed
+              separately. Nothing is sent online, and nothing is saved.
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={settings.aiRecap}
+            onChange={(e) => change({ aiRecap: e.target.checked })}
+          />
+        </label>
+        {settings.aiRecap && (
+          <label className="setting">
+            <Sparkles aria-hidden />
+            <span>
+              <b>Model</b>
+              <small>One you already downloaded, for example with: ollama pull qwen3:4b</small>
+            </span>
+            <input value={settings.aiModel} onChange={(e) => change({ aiModel: e.target.value })} />
+          </label>
+        )}
+      </section>
+
       <section aria-labelledby="backup">
         <h2 id="backup">Backup and restore</h2>
         <p>

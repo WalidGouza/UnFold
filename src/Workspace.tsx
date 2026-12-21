@@ -7,6 +7,7 @@ import { KindIcon, kinds } from "./items";
 import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
 import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, ResumeWithDialog, countActions } from "./ProfileDialogs";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
+import { CatchMeUpDialog } from "./Recap";
 import { RemoveResourceDialog, ResourceDialog, ResourcesDialog } from "./ResourceDialogs";
 import { Dot, Time } from "./ui";
 
@@ -17,7 +18,8 @@ type OpenDialog =
   | { kind: "removeResource"; resource: Resource }
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
   | { kind: "removeProfile"; profile: Profile }
-  | { kind: "resumeWith" };
+  | { kind: "resumeWith" }
+  | { kind: "recap" };
 
 const changeText: Record<Change, [string, string]> = {
   metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
@@ -44,6 +46,8 @@ type Props = {
   onBack: () => void;
   /** Where a Quick Switch result was found, to show once it has loaded. */
   target?: { kind: string; id: number | null } | null;
+  /** The local model for Catch me up, or nothing while it's off. */
+  model: string | null;
   /** Without a checkpoint, the draft starts from the latest values. */
   onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
 };
@@ -400,6 +404,7 @@ export function Workspace(props: Props) {
                 <Scale />
                 Decisions
               </button>
+              {props.model && <button onClick={() => setDialog({ kind: "recap" })}>Catch me up</button>}
             </div>
           )}
           {checkpoints.length > 0 && history.length === 0 && <p>No checkpoints match.</p>}
@@ -578,6 +583,9 @@ export function Workspace(props: Props) {
           }}
           onClose={() => setDialog(null)}
         />
+      )}
+      {dialog?.kind === "recap" && props.model && (
+        <CatchMeUpDialog projectId={project.id} checkpoints={checkpoints} model={props.model} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "removeProfile" && (
         <RemoveProfileDialog

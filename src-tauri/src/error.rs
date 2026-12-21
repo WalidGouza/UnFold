@@ -28,6 +28,12 @@ pub enum AppError {
     TargetMissing(String),
     #[error("This folder already belongs to {name}.")]
     Duplicate { id: i64, name: String },
+    #[error("{0} Your selected notes are shown instead.")]
+    Recap(String),
+    #[error("Stopped.")]
+    Cancelled,
+    #[error("{0}")]
+    Git(String),
     #[error("This project no longer exists.")]
     NotFound,
     #[error("This project is archived. Restore it first.")]
@@ -49,9 +55,11 @@ impl Serialize for AppError {
             AppError::Duplicate { id, name } => {
                 json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
             }
-            AppError::Invalid(_) | AppError::Action { .. } | AppError::Item { .. } | AppError::Backup(_) | AppError::ProfileFile(_) => json!({ "kind": "invalid", "message": message }),
+            AppError::Invalid(_) | AppError::Git(_) | AppError::Action { .. } | AppError::Item { .. } | AppError::Backup(_) | AppError::ProfileFile(_) => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
+            AppError::Recap(_) => json!({ "kind": "recap", "message": message }),
+            AppError::Cancelled => json!({ "kind": "cancelled", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
             AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),

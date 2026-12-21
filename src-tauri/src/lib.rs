@@ -3,6 +3,7 @@ mod error;
 mod launch;
 mod library;
 mod platform;
+mod recap;
 mod search;
 mod settings;
 mod templates;
@@ -15,6 +16,7 @@ use std::{
 use error::Result;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
+use recap::{GitHistory, Statement};
 use settings::{BackupSummary, Settings};
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
@@ -45,6 +47,30 @@ async fn search(
 #[tauri::command]
 async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
     library.projects().await
+}
+
+/// Reads only, and keeps nothing: the recap lives in the window until it closes.
+#[tauri::command]
+async fn catch_me_up(
+    library: State<'_, Library>,
+    project_id: i64,
+    checkpoint_ids: Vec<i64>,
+    commit_ids: Vec<String>,
+) -> Result<Vec<Statement>> {
+    library
+        .catch_me_up(project_id, checkpoint_ids, commit_ids)
+        .await
+}
+
+/// Reads the branch and latest commit subjects with `git`, only when the user asks.
+#[tauri::command]
+async fn git_history(library: State<'_, Library>, project_id: i64) -> Result<GitHistory> {
+    library.git_history(project_id).await
+}
+
+#[tauri::command]
+fn stop_recap(library: State<'_, Library>) {
+    library.stop_recap();
 }
 
 #[tauri::command]
@@ -475,6 +501,9 @@ pub fn run() {
             save_categories,
             list_projects,
             create_project,
+            catch_me_up,
+            git_history,
+            stop_recap,
             list_templates,
             template_draft,
             save_template,

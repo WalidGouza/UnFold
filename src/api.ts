@@ -103,7 +103,15 @@ export type Settings = {
   reduceMotion: boolean;
   terminal: "windowsTerminal" | "powerShell" | "commandPrompt";
   layout: "grid" | "list";
+  /** Catch me up, off until turned on. */
+  aiRecap: boolean;
+  aiModel: string;
 };
+
+/** One generated sentence and the checkpoints it cites. */
+export type Statement = { text: string; sources: number[]; commits?: string[] };
+export type Commit = { id: string; date: string; subject: string };
+export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
   theme: "system",
@@ -111,6 +119,8 @@ export const defaultSettings: Settings = {
   reduceMotion: false,
   terminal: "windowsTerminal",
   layout: "grid",
+  aiRecap: false,
+  aiModel: "qwen3:4b",
 };
 
 export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
@@ -147,6 +157,8 @@ export type AppError =
         | "archived"
         | "launch"
         | "storage"
+        | "recap"
+        | "cancelled"
         | "unknown";
       message: string;
     };
@@ -227,6 +239,12 @@ export const api = {
   exportBackup: () => invoke<string | null>("export_backup"),
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
+  /** Reads only and keeps nothing. */
+  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[] = []) =>
+    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds }),
+  /** Runs `git log` in the project folder, only when the user asks. */
+  gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
+  stopRecap: () => invoke<void>("stop_recap"),
   listTemplates: () => invoke<Template[]>("list_templates"),
   templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
   saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>
