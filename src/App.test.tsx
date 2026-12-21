@@ -1099,3 +1099,56 @@ test("M4: Resume with runs only the chosen actions, Check setup opens nothing, a
   await screen.findByText(/^Last run · Analysis · 2 of 2 actions requested/);
   expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Launch profile" }).value).toBe("1");
 });
+
+test("M5: a template is previewed in the folder, problems are fixed or left out, and only then created", async () => {
+  commands.list_templates = () => [{ id: 7, name: "Course", categoryId: 3, cover: 5 }];
+  commands.pick_folder = () => "D:\\Cours\\Algebra";
+  commands.preview_template = () => ({
+    duplicate: null,
+    items: [
+      { key: "r0", name: "Syllabus", kind: "file", target: "syllabus.pdf", problem: null, usedBy: [] },
+      { key: "r1", name: "Handbook", kind: "file", target: "", problem: "Choose what it opens in this project.", usedBy: ["Study › Handbook"] },
+    ],
+  });
+  commands.create_from_template = () => 2;
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "New project" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Start from" }), "7");
+  await userEvent.click(screen.getByRole("button", { name: "Choose folder" }));
+  await screen.findByText("1 of 2 items are ready.", { exact: false });
+  expect(calls("preview_template")).toEqual([["preview_template", { templateId: 7, folder: "D:\\Cours\\Algebra" }]]);
+  const create = screen.getByRole<HTMLButtonElement>("button", { name: "Create project" });
+  expect(create.disabled).toBe(true);
+
+  await userEvent.click(screen.getByRole("checkbox", { name: "Leave out" }));
+  screen.getByText("Also leaves out Study › Handbook.");
+  expect(create.disabled).toBe(false);
+  expect([...calls("create_project"), ...calls("create_from_template"), ...calls("open_resource")]).toEqual([]);
+  await userEvent.click(create);
+  await waitFor(() => expect(calls("create_from_template")).toHaveLength(1));
+  const [, args] = calls("create_from_template")[0];
+  expect(args).toMatchObject({ templateId: 7, fixes: { r1: null }, project: { name: "Algebra", cover: 5, categoryId: 3 } });
+  expect(calls("create_project")).toEqual([]);
+});
+
+test("M5: saving a template asks about each outside item before it saves", async () => {
+  commands.template_draft = () => [
+    { ...link(1, "Notes"), kind: "file", target: "notes.pdf", key: "r1", review: false },
+    { ...link(2, "Course page"), key: "a2", review: true },
+  ];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Save Storefront as template" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Save as template" }));
+  await dialog.findByText("Course page");
+  const save = dialog.getByRole<HTMLButtonElement>("button", { name: "Save template" });
+  expect(save.disabled).toBe(true);
+  await userEvent.selectOptions(dialog.getByRole("combobox", { name: "What to keep of Course page" }), "slot");
+  await userEvent.click(dialog.getByRole("checkbox", { name: "Keep" }));
+  await userEvent.click(save);
+  await waitFor(() =>
+    expect(calls("save_template")).toEqual([
+      ["save_template", { projectId: 1, name: "Storefront", choices: { a2: "slot", r1: "omit" } }],
+    ]),
+  );
+});

@@ -427,3 +427,5 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
   @keyframes fade { from { opacity: 0; } }
 }
 .reduce-motion *, .reduce-motion ::backdrop { transition: none !important; animation: none !important; }
+.fit { display: grid; gap: 8px; }
+.fit .rows li > .path, .fit .rows li > label:not(.choice) { flex-basis: 100%; }

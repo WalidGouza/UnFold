@@ -56,7 +56,7 @@ type PathFieldProps = {
   onChange: (path: string) => void;
 };
 
-function PathField({ label, value, placeholder, required, pick, onChange }: PathFieldProps) {
+export function PathField({ label, value, placeholder, required, pick, onChange }: PathFieldProps) {
   const [error, setError] = useState("");
 
   async function browse() {

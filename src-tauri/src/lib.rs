@@ -5,6 +5,7 @@ mod library;
 mod platform;
 mod search;
 mod settings;
+mod templates;
 
 use std::{
     env, fs,
@@ -15,8 +16,10 @@ use error::Result;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use settings::{BackupSummary, Settings};
+use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
+use templates::{Choice, DraftItem, Template, TemplatePreview};
 
 // Commands are the whole bridge: the UI sends IDs and text, never a path to execute.
 
@@ -42,6 +45,53 @@ async fn search(
 #[tauri::command]
 async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
     library.projects().await
+}
+
+#[tauri::command]
+async fn list_templates(library: State<'_, Library>) -> Result<Vec<Template>> {
+    library.templates().await
+}
+
+#[tauri::command]
+async fn template_draft(library: State<'_, Library>, project_id: i64) -> Result<Vec<DraftItem>> {
+    library.template_draft(project_id).await
+}
+
+#[tauri::command]
+async fn save_template(
+    library: State<'_, Library>,
+    project_id: i64,
+    name: String,
+    choices: HashMap<String, Choice>,
+) -> Result<()> {
+    library.save_template(project_id, &name, choices).await
+}
+
+#[tauri::command]
+async fn delete_template(library: State<'_, Library>, template_id: i64) -> Result<()> {
+    library.delete_template(template_id).await
+}
+
+#[tauri::command]
+async fn preview_template(
+    library: State<'_, Library>,
+    template_id: i64,
+    folder: String,
+) -> Result<TemplatePreview> {
+    library.preview_template(template_id, &folder).await
+}
+
+#[tauri::command]
+async fn create_from_template(
+    library: State<'_, Library>,
+    template_id: i64,
+    project: ProjectForm,
+    next_step: String,
+    fixes: HashMap<String, Option<String>>,
+) -> Result<i64> {
+    library
+        .create_from_template(template_id, project, &next_step, fixes)
+        .await
 }
 
 #[tauri::command]
@@ -425,6 +475,12 @@ pub fn run() {
             save_categories,
             list_projects,
             create_project,
+            list_templates,
+            template_draft,
+            save_template,
+            delete_template,
+            preview_template,
+            create_from_template,
             update_project,
             set_favorite,
             set_pins,

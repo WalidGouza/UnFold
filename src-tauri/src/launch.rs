@@ -187,7 +187,7 @@ struct SharedProfile {
 }
 
 /// A target that passed its checks, ready to hand to Windows.
-enum Launch {
+pub(crate) enum Launch {
     Open(String),
     Folder(PathBuf),
     Terminal,
@@ -914,7 +914,7 @@ fn fingerprint(command: &Command) -> String {
 }
 
 /// Finds what the item points at, starting from the project folder, and checks that it can open.
-fn resolve(root: &Path, item: &Item) -> Result<Launch> {
+pub(crate) fn resolve(root: &Path, item: &Item) -> Result<Launch> {
     match item.kind {
         Kind::Link => Ok(Launch::Open(web_link(&item.target)?)),
         Kind::Terminal => Ok(Launch::Terminal),
@@ -1034,7 +1034,7 @@ fn web_link(text: &str) -> Result<String> {
 
 /// Cleans up what the user entered and checks it, unless it still says what was saved before.
 /// That exception lets someone rename an item while its drive is disconnected.
-fn checked(root: &Path, item: Item, previous: Option<&Item>) -> Result<Item> {
+pub(crate) fn checked(root: &Path, item: Item, previous: Option<&Item>) -> Result<Item> {
     let item = cleaned(root, item)?;
     let renamed = previous.map(|old| Item {
         name: item.name.clone(),

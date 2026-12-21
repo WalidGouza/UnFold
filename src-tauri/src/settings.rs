@@ -9,6 +9,7 @@ use sqlx::{AssertSqlSafe, types::Json};
 use crate::{
     error::{AppError, Result},
     library::{Library, now_ms},
+    templates::Body,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -63,11 +64,14 @@ pub struct Settings {
 }
 
 const FORMAT: &str = "UnFold backup";
-const VERSION: u32 = 1;
+/// Version 2 added templates. Version 1 backups restore without any.
+const VERSION: u32 = 2;
 
 /// In the order they can be filled: each table only refers to the ones before it.
-const TABLES: [&str; 7] = [
+/// Run records, change baselines and approvals stay out: they describe this machine.
+const TABLES: [&str; 8] = [
     "categories",
+    "templates",
     "projects",
     "checkpoints",
     "resources",
@@ -89,6 +93,7 @@ struct Backup {
 /// What a backup holds, shown before it replaces anything.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct BackupSummary {
+    pub templates: i64,
     pub projects: i64,
     pub checkpoints: i64,
     pub resources: i64,
@@ -200,6 +205,8 @@ impl Library {
                 .map(|(column, default)| match (table, column.as_str()) {
                     ("actions", "approved") => "NULL".into(),
                     ("profiles", "restored") => "1".into(),
+                    // Watching files needs the user's consent on this machine, again.
+                    ("projects", "track_changes") => "0".into(),
                     _ => format!("ifnull(value ->> '$.{column}', {default})"),
                 })
                 .collect();
@@ -227,14 +234,26 @@ impl Library {
             serde_json::from_str::<Settings>(&settings)
                 .map_err(|_| invalid("Its settings aren't valid."))?;
         }
+        let bodies: Vec<(String, String)> = sqlx::query_as("SELECT name, body FROM templates")
+            .fetch_all(&mut *tx)
+            .await?;
+        for (name, body) in bodies {
+            if !serde_json::from_str::<Body>(&body).is_ok_and(|body| body.is_consistent()) {
+                return Err(invalid(format!(
+                    "Its template {name} refers to items it doesn't have."
+                )));
+            }
+        }
         let count = |table: &str| format!("SELECT count(*) FROM {table}");
         let mut summary = BackupSummary {
+            templates: 0,
             projects: 0,
             checkpoints: 0,
             resources: 0,
             profiles: 0,
         };
         for (table, slot) in [
+            ("templates", &mut summary.templates),
             ("projects", &mut summary.projects),
             ("checkpoints", &mut summary.checkpoints),
             ("resources", &mut summary.resources),
@@ -361,7 +380,7 @@ mod tests {
             ),
             broken(
                 "newer.json",
-                text.replace("\"version\": 1", "\"version\": 2"),
+                text.replace("\"version\": 2", "\"version\": 3"),
             ),
             broken("status.json", text.replace("\"paused\"", "\"sleeping\"")),
             broken(
@@ -384,6 +403,7 @@ mod tests {
         assert_eq!(library.settings().await.unwrap(), Settings::default());
 
         let summary = BackupSummary {
+            templates: 0,
             projects: 1,
             checkpoints: 2,
             resources: 0,

@@ -154,8 +154,9 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
       <section aria-labelledby="backup">
         <h2 id="backup">Backup and restore</h2>
         <p>
-          A backup holds your projects, notes, folder paths, categories, resources, launch profiles and settings. Your
-          project files stay in their folders and aren’t included, and neither are command approvals.
+          A backup holds your projects, notes, decisions, folder paths, categories, resources, launch profiles,
+          templates and settings. Your project files stay in their folders and aren’t included, and neither are command
+          approvals, run records or file change tracking.
         </p>
         <div className="flex">
           <button onClick={exportBackup}>
@@ -188,11 +189,12 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
             <li>{count(restoring.summary.checkpoints, "checkpoint")}</li>
             <li>{count(restoring.summary.resources, "resource")}</li>
             <li>{count(restoring.summary.profiles, "launch profile")}</li>
+            <li>{count(restoring.summary.templates, "template")}</li>
           </ul>
           <p>
             Everything in UnFold now is replaced. A copy of it is kept next to UnFold’s data, so nothing is lost.
             Nothing opens now: each restored launch profile is shown for review before it first runs, and commands need
-            your approval again.
+            your approval again. File change tracking stays off until you turn it on again.
           </p>
         </FormDialog>
       )}

@@ -113,7 +113,16 @@ export const defaultSettings: Settings = {
   layout: "grid",
 };
 
-export type BackupSummary = { projects: number; checkpoints: number; resources: number; profiles: number };
+export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
+
+/** A reusable setup: resources, ordered profile actions, a cover and a suggested category. */
+export type Template = { id: number; name: string; categoryId: number | null; cover: number };
+/** `review`: it points outside the project, at the web, or carries arguments. */
+export type DraftItem = Item & { key: string; review: boolean };
+/** `slot` saves it without its target, which each new project fills in. */
+export type Choice = "keep" | "slot" | "omit";
+export type PreviewItem = { key: string; name: string; kind: Kind; target: string; problem: string | null; usedBy: string[] };
+export type TemplatePreview = { duplicate: string | null; items: PreviewItem[] };
 
 /** Where Quick Switch found the text. `sourceId` and `at` belong to that checkpoint, resource or profile. */
 export type Hit = {
@@ -218,6 +227,16 @@ export const api = {
   exportBackup: () => invoke<string | null>("export_backup"),
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
+  listTemplates: () => invoke<Template[]>("list_templates"),
+  templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
+  saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>
+    invoke<void>("save_template", { projectId, name, choices }),
+  deleteTemplate: (templateId: number) => invoke<void>("delete_template", { templateId }),
+  /** Reads only: how each item would resolve in `folder`. */
+  previewTemplate: (templateId: number, folder: string) => invoke<TemplatePreview>("preview_template", { templateId, folder }),
+  /** `fixes` gives an item a new target, or `null` to leave it out. */
+  createFromTemplate: (templateId: number, project: ProjectForm, nextStep: string, fixes: Record<string, string | null>) =>
+    invoke<number>("create_from_template", { templateId, project, nextStep, fixes }),
   previewBackup: (file: string) => invoke<BackupSummary>("preview_backup", { file }),
   restoreBackup: (file: string) => invoke<BackupSummary>("restore_backup", { file }),
 };
