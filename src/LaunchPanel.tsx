@@ -3,19 +3,22 @@ import type { LaunchItem } from "./api";
 import { KindIcon, kinds } from "./items";
 import { Dot } from "./ui";
 
-const states = {
+export const states = {
   ready: { label: "Ready", color: "var(--active)" },
   blocked: { label: "Needs attention", color: "var(--blocked)" },
   requested: { label: "Requested", color: "var(--active)" },
   failed: { label: "Failed", color: "var(--blocked)" },
-  skipped: { label: "Skipped", color: "var(--paused)" },
+  skipped: { label: "Not run", color: "var(--paused)" },
+  excluded: { label: "Skipped by you", color: "var(--line)" },
 };
 
 /** A launch that stopped before anything opened, so the user can decide. */
 export const isReview = (items: LaunchItem[]) => items.some(({ state }) => state === "ready" || state === "blocked");
 
-export const launchSummary = (items: LaunchItem[]) =>
-  `${items.filter(({ state }) => state === "requested").length} of ${items.length} actions requested`;
+export function launchSummary(items: Pick<LaunchItem, "state">[]) {
+  const chosen = items.filter(({ state }) => state !== "excluded");
+  return `${chosen.filter(({ state }) => state === "requested").length} of ${chosen.length} actions requested`;
+}
 
 type Props = {
   items: LaunchItem[];
@@ -68,7 +71,7 @@ export function LaunchPanel({ items, busy, onRunAvailable, onRun, onApprove, onE
               <Dot color={states[item.state].color} />
               {states[item.state].label}
             </span>
-            {item.command ? (
+            {item.state === "excluded" ? null : item.command ? (
               <button aria-disabled={busy} onClick={() => onApprove(item)}>
                 {review ? "Approve and resume" : "Approve and run"}
               </button>
@@ -83,7 +86,7 @@ export function LaunchPanel({ items, busy, onRunAvailable, onRun, onApprove, onE
                 </button>
               )
             )}
-            {item.state !== "requested" && item.state !== "ready" && (
+            {!["requested", "ready", "excluded"].includes(item.state) && (
               <button aria-label={`Edit ${item.name}`} onClick={() => onEdit(item)}>
                 Edit
               </button>

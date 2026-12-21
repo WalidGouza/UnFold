@@ -264,6 +264,12 @@ summary::after { content: "›"; grid-column: 2; grid-row: 1 / 3; font-size: 23p
 details[open] summary::after { transform: rotate(90deg); }
 details p { margin: 12px 0 !important; font-size: 15px !important; }
 .launch { margin: 18px 0; }
+.last-run { margin-top: 14px; padding-bottom: 0; font-size: 14px; }
+.last-run summary { font-weight: 500; color: var(--sub); }
+.last-run .rows { margin-top: 12px; }
+.checklist { display: grid; gap: 12px; margin: 0; padding: 0; border: none; }
+.checklist legend { margin-bottom: 10px; padding: 0; font-weight: 550; }
+.checklist small { display: block; color: var(--sub); }
 
 .rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .rows li:focus-visible { outline: 3px solid var(--focus); }
@@ -421,3 +427,11 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
   @keyframes fade { from { opacity: 0; } }
 }
 .reduce-motion *, .reduce-motion ::backdrop { transition: none !important; animation: none !important; }
+.fit { display: grid; gap: 8px; }
+.fit .rows li > .path, .fit .rows li > label:not(.choice) { flex-basis: 100%; }
+.note dl { margin-top: 6px; }
+.recap { display: grid; gap: 8px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 14px; }
+.recap ul { display: grid; gap: 10px; margin: 0; padding-left: 18px; }
+.recap details { margin-top: 4px; color: var(--sub); }
+.recap summary { display: flex; gap: 4px; font-weight: 500; font-size: 0.9em; }
+.recap summary::after { margin-left: auto; font-size: 18px; }

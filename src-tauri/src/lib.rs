@@ -3,8 +3,10 @@ mod error;
 mod launch;
 mod library;
 mod platform;
+mod recap;
 mod search;
 mod settings;
+mod templates;
 
 use std::{
     env, fs,
@@ -12,11 +14,14 @@ use std::{
 };
 
 use error::Result;
-use launch::{Command, Item, LaunchItem, ProfileForm, Resource, Setup};
+use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
+use recap::{GitHistory, Statement};
 use settings::{BackupSummary, Settings};
+use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
+use templates::{Choice, DraftItem, Template, TemplatePreview};
 
 // Commands are the whole bridge: the UI sends IDs and text, never a path to execute.
 
@@ -42,6 +47,77 @@ async fn search(
 #[tauri::command]
 async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
     library.projects().await
+}
+
+/// Reads only, and keeps nothing: the recap lives in the window until it closes.
+#[tauri::command]
+async fn catch_me_up(
+    library: State<'_, Library>,
+    project_id: i64,
+    checkpoint_ids: Vec<i64>,
+    commit_ids: Vec<String>,
+) -> Result<Vec<Statement>> {
+    library
+        .catch_me_up(project_id, checkpoint_ids, commit_ids)
+        .await
+}
+
+/// Reads the branch and latest commit subjects with `git`, only when the user asks.
+#[tauri::command]
+async fn git_history(library: State<'_, Library>, project_id: i64) -> Result<GitHistory> {
+    library.git_history(project_id).await
+}
+
+#[tauri::command]
+fn stop_recap(library: State<'_, Library>) {
+    library.stop_recap();
+}
+
+#[tauri::command]
+async fn list_templates(library: State<'_, Library>) -> Result<Vec<Template>> {
+    library.templates().await
+}
+
+#[tauri::command]
+async fn template_draft(library: State<'_, Library>, project_id: i64) -> Result<Vec<DraftItem>> {
+    library.template_draft(project_id).await
+}
+
+#[tauri::command]
+async fn save_template(
+    library: State<'_, Library>,
+    project_id: i64,
+    name: String,
+    choices: HashMap<String, Choice>,
+) -> Result<()> {
+    library.save_template(project_id, &name, choices).await
+}
+
+#[tauri::command]
+async fn delete_template(library: State<'_, Library>, template_id: i64) -> Result<()> {
+    library.delete_template(template_id).await
+}
+
+#[tauri::command]
+async fn preview_template(
+    library: State<'_, Library>,
+    template_id: i64,
+    folder: String,
+) -> Result<TemplatePreview> {
+    library.preview_template(template_id, &folder).await
+}
+
+#[tauri::command]
+async fn create_from_template(
+    library: State<'_, Library>,
+    template_id: i64,
+    project: ProjectForm,
+    next_step: String,
+    fixes: HashMap<String, Option<String>>,
+) -> Result<i64> {
+    library
+        .create_from_template(template_id, project, &next_step, fixes)
+        .await
 }
 
 #[tauri::command]
@@ -151,9 +227,29 @@ async fn resume_project(
     library: State<'_, Library>,
     project_id: i64,
     profile_id: Option<i64>,
+    action_ids: Option<Vec<i64>>,
     run_available: bool,
 ) -> Result<Vec<LaunchItem>> {
-    library.resume(project_id, profile_id, run_available).await
+    library
+        .resume(project_id, profile_id, action_ids, run_available)
+        .await
+}
+
+#[tauri::command]
+async fn check_setup(
+    library: State<'_, Library>,
+    project_id: i64,
+    profile_id: i64,
+    action_ids: Vec<i64>,
+) -> Result<Vec<LaunchItem>> {
+    library
+        .check_setup(project_id, profile_id, action_ids)
+        .await
+}
+
+#[tauri::command]
+async fn last_run(library: State<'_, Library>, project_id: i64) -> Result<Option<LastRun>> {
+    library.last_run(project_id).await
 }
 
 #[tauri::command]
@@ -405,6 +501,15 @@ pub fn run() {
             save_categories,
             list_projects,
             create_project,
+            catch_me_up,
+            git_history,
+            stop_recap,
+            list_templates,
+            template_draft,
+            save_template,
+            delete_template,
+            preview_template,
+            create_from_template,
             update_project,
             set_favorite,
             set_pins,
@@ -419,6 +524,8 @@ pub fn run() {
             open_folder,
             open_terminal,
             resume_project,
+            check_setup,
+            last_run,
             run_actions,
             approve_command,
             get_setup,

@@ -5,6 +5,7 @@ use std::{fs, io, os::windows::process::CommandExt, path::Path, process, time::U
 use crate::{changes::Stamp, launch::Command, settings::Terminal};
 
 const CREATE_NEW_CONSOLE: u32 = 0x10;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub trait Platform: Send + Sync {
     fn open_folder(&self, folder: &Path) -> io::Result<()>;
@@ -15,6 +16,8 @@ pub trait Platform: Send + Sync {
     fn start(&self, command: &Command) -> io::Result<()>;
     /// Reads one file's size and date, never its contents.
     fn stamp(&self, file: &Path) -> Stamp;
+    /// Runs a read-only `git` command in the folder and returns what it prints.
+    fn git(&self, folder: &Path, args: &[&str]) -> io::Result<String>;
 }
 
 pub fn read_stamp(file: &Path) -> Stamp {
@@ -82,5 +85,34 @@ impl Platform for Windows {
 
     fn stamp(&self, file: &Path) -> Stamp {
         read_stamp(file)
+    }
+
+    fn git(&self, folder: &Path, args: &[&str]) -> io::Result<String> {
+        // shortcut: waits for git on the calling thread; fine for a short log, move to
+        // spawn_blocking if slow drives make it stall.
+        // Settings that could start other programs (signature checks, file monitors) are off,
+        // git never asks for a password, and no console window flashes.
+        let output = process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args([
+                "--no-pager",
+                "-c",
+                "log.showSignature=false",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            let first = error.lines().next().unwrap_or("").trim();
+            return Err(io::Error::other(
+                first.trim_start_matches("fatal: ").to_string(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into())
     }
 }

@@ -7,6 +7,7 @@ import {
   type LaunchItem,
   type Project,
   type Settings,
+  type Template,
   api,
   defaultSettings,
   toAppError,
@@ -15,7 +16,7 @@ import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
-import { ProjectDialog, RemoveProjectDialog, ReplacePinDialog } from "./ProjectDialogs";
+import { ProjectDialog, RemoveProjectDialog, ReplacePinDialog, SaveTemplateDialog } from "./ProjectDialogs";
 import { QuickSwitch } from "./QuickSwitch";
 import { SettingsPage } from "./Settings";
 import type { ProjectActions } from "./ProjectTools";
@@ -26,6 +27,7 @@ import { WrapUpDialog } from "./WrapUpDialog";
 
 type OpenDialog =
   | { kind: "project"; project?: Project }
+  | { kind: "saveTemplate"; project: Project }
   | { kind: "remove"; project: Project }
   | { kind: "categories" }
   | { kind: "pins"; project: Project }
@@ -38,13 +40,14 @@ const navigation = [
 ] as const;
 
 /** What the last Resume did, or why it stopped. */
-export type Launch = { profileId: number | null; items: LaunchItem[] };
+export type Launch = { profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
 
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   /** The Pinned strip, in its manual order. */
   const pinned = (projects ?? []).filter(({ pin }) => pin !== null).sort((a, b) => a.pin! - b.pin!);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [failure, setFailure] = useState<{
@@ -93,6 +96,7 @@ export function App() {
   async function reloadAll() {
     setSettings(await api.getSettings());
     setCategories(await api.listCategories());
+    setTemplates(await api.listTemplates());
     await reload();
   }
 
@@ -266,26 +270,27 @@ export function App() {
     setResuming(false);
   }
 
-  function resume(projectId: number, profileId: number | null = null, runAvailable = false) {
+  function resume(projectId: number, profileId: number | null = null, runAvailable = false, actionIds: number[] | null = null) {
     if (resuming) return;
     openProject(projectId);
     launching(projectId, async () => ({
       profileId,
-      items: await api.resumeProject(projectId, profileId, runAvailable),
+      actionIds,
+      items: await api.resumeProject(projectId, profileId, runAvailable, actionIds),
     }));
   }
 
   /** Runs only these actions, and leaves the other results as they are. */
-  async function runAgain(projectId: number, { profileId, items }: Launch, actionIds: number[]): Promise<Launch> {
+  async function runAgain(projectId: number, launch: Launch, actionIds: number[]): Promise<Launch> {
     const again = await api.runActions(projectId, actionIds);
-    return { profileId, items: items.map((item) => again.find((a) => a.actionId === item.actionId) ?? item) };
+    return { ...launch, items: launch.items.map((item) => again.find((a) => a.actionId === item.actionId) ?? item) };
   }
 
   const project = projects?.find((p) => p.id === openId);
 
   const actions: ProjectActions = {
     onOpen: ({ id }) => openProject(id),
-    onResume: ({ id }, profileId) => resume(id, profileId),
+    onResume: ({ id }, profileId, actionIds) => resume(id, profileId, false, actionIds),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
     onFavorite: ({ id, favorite }) => saveThenReload(() => api.setFavorite(id, !favorite), "Favorites updated"),
     onTrack: ({ id }, on) =>
@@ -303,6 +308,7 @@ export function App() {
     onArchive: ({ id, archived }) =>
       saveThenReload(() => api.setArchived(id, !archived), archived ? "Project restored" : "Project archived"),
     onEdit: (project) => setDialog({ kind: "project", project }),
+    onSaveTemplate: (project) => setDialog({ kind: "saveTemplate", project }),
     onRemove: (project) => setDialog({ kind: "remove", project }),
   };
 
@@ -437,20 +443,21 @@ export function App() {
           <Workspace
             key={project.id}
             project={project}
+            model={settings.aiRecap ? settings.aiModel : null}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
             target={target}
             resuming={resuming}
             actions={actions}
             run={run}
             launch={launch}
-            onRunAvailable={() => resume(project.id, launch!.profileId, true)}
+            onRunAvailable={() => resume(project.id, launch!.profileId, true, launch!.actionIds)}
             onRun={(actionIds) => launching(project.id, () => runAgain(project.id, launch!, actionIds))}
             onApprove={({ actionId, command }) =>
               launching(project.id, async () => {
                 await api.approveCommand(project.id, actionId, command!);
-                const { profileId, items } = launch!;
+                const { profileId, actionIds, items } = launch!;
                 if (!isReview(items)) return runAgain(project.id, launch!, [actionId]);
-                return { profileId, items: await api.resumeProject(project.id, profileId, false) };
+                return { ...launch!, items: await api.resumeProject(project.id, profileId, false, actionIds) };
               })
             }
             onCloseLaunch={() => setLaunch(null)}
@@ -521,12 +528,21 @@ export function App() {
           project={dialog.project}
           defaultCover={(projects?.length ?? 0) % coverCount}
           categories={categories}
+          templates={templates}
+          onTemplatesChanged={() => run(async () => setTemplates(await api.listTemplates()))}
           onClose={() => setDialog(null)}
           onOpenExisting={openProject}
           onSaved={(id) => {
             if (!dialog.project) openProject(id);
             closeDialogAnd(reload, "Project saved");
           }}
+        />
+      )}
+      {dialog?.kind === "saveTemplate" && (
+        <SaveTemplateDialog
+          project={dialog.project}
+          onClose={() => setDialog(null)}
+          onSaved={() => closeDialogAnd(async () => setTemplates(await api.listTemplates()), "Template saved")}
         />
       )}
       {dialog?.kind === "remove" && (

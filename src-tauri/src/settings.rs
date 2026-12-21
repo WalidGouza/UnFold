@@ -9,6 +9,7 @@ use sqlx::{AssertSqlSafe, types::Json};
 use crate::{
     error::{AppError, Result},
     library::{Library, now_ms},
+    templates::Body,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -52,7 +53,7 @@ pub enum Layout {
 }
 
 /// A missing field takes its default, so an older backup or a newer setting never breaks loading.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: Theme,
@@ -60,14 +61,35 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub terminal: Terminal,
     pub layout: Layout,
+    /// Catch me up stays hidden until the user turns it on.
+    pub ai_recap: bool,
+    /// A model already downloaded into the local runtime.
+    pub ai_model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            lighting: Lighting::default(),
+            reduce_motion: false,
+            terminal: Terminal::default(),
+            layout: Layout::default(),
+            ai_recap: false,
+            ai_model: "qwen3:4b".into(),
+        }
+    }
 }
 
 const FORMAT: &str = "UnFold backup";
-const VERSION: u32 = 1;
+/// Version 2 added templates. Version 1 backups restore without any.
+const VERSION: u32 = 2;
 
 /// In the order they can be filled: each table only refers to the ones before it.
-const TABLES: [&str; 7] = [
+/// Run records, change baselines and approvals stay out: they describe this machine.
+const TABLES: [&str; 8] = [
     "categories",
+    "templates",
     "projects",
     "checkpoints",
     "resources",
@@ -89,6 +111,7 @@ struct Backup {
 /// What a backup holds, shown before it replaces anything.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct BackupSummary {
+    pub templates: i64,
     pub projects: i64,
     pub checkpoints: i64,
     pub resources: i64,
@@ -200,6 +223,8 @@ impl Library {
                 .map(|(column, default)| match (table, column.as_str()) {
                     ("actions", "approved") => "NULL".into(),
                     ("profiles", "restored") => "1".into(),
+                    // Watching files needs the user's consent on this machine, again.
+                    ("projects", "track_changes") => "0".into(),
                     _ => format!("ifnull(value ->> '$.{column}', {default})"),
                 })
                 .collect();
@@ -227,14 +252,26 @@ impl Library {
             serde_json::from_str::<Settings>(&settings)
                 .map_err(|_| invalid("Its settings aren't valid."))?;
         }
+        let bodies: Vec<(String, String)> = sqlx::query_as("SELECT name, body FROM templates")
+            .fetch_all(&mut *tx)
+            .await?;
+        for (name, body) in bodies {
+            if !serde_json::from_str::<Body>(&body).is_ok_and(|body| body.is_consistent()) {
+                return Err(invalid(format!(
+                    "Its template {name} refers to items it doesn't have."
+                )));
+            }
+        }
         let count = |table: &str| format!("SELECT count(*) FROM {table}");
         let mut summary = BackupSummary {
+            templates: 0,
             projects: 0,
             checkpoints: 0,
             resources: 0,
             profiles: 0,
         };
         for (table, slot) in [
+            ("templates", &mut summary.templates),
             ("projects", &mut summary.projects),
             ("checkpoints", &mut summary.checkpoints),
             ("resources", &mut summary.resources),
@@ -333,7 +370,7 @@ mod tests {
             actions,
         };
         library.save_profile(id, None, form).await.unwrap();
-        let review = library.resume(id, None, false).await.unwrap();
+        let review = library.resume(id, None, None, false).await.unwrap();
         let action = review[0].action_id;
         library
             .approve_command(id, action, review[0].command.clone().unwrap())
@@ -361,7 +398,7 @@ mod tests {
             ),
             broken(
                 "newer.json",
-                text.replace("\"version\": 1", "\"version\": 2"),
+                text.replace("\"version\": 2", "\"version\": 3"),
             ),
             broken("status.json", text.replace("\"paused\"", "\"sleeping\"")),
             broken(
@@ -384,6 +421,7 @@ mod tests {
         assert_eq!(library.settings().await.unwrap(), Settings::default());
 
         let summary = BackupSummary {
+            templates: 0,
             projects: 1,
             checkpoints: 2,
             resources: 0,
@@ -405,13 +443,13 @@ mod tests {
         );
 
         // Restored actions wait for a review, and the command for a new approval.
-        let review = library.resume(id, None, false).await.unwrap();
+        let review = library.resume(id, None, None, false).await.unwrap();
         let states: Vec<_> = review.iter().map(|item| item.state).collect();
         assert_eq!(states, [State::Blocked, State::Ready]);
         assert!(review[0].command.is_some() && review[1].message.is_some());
-        library.resume(id, None, true).await.unwrap();
+        library.resume(id, None, None, true).await.unwrap();
         assert_eq!(platform.calls().len(), 1, "only the link ran");
-        let again = library.resume(id, None, false).await.unwrap();
+        let again = library.resume(id, None, None, false).await.unwrap();
         assert!(again[1].message.is_none(), "one review is enough");
     }
 }

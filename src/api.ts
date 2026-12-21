@@ -80,9 +80,19 @@ export type LaunchItem = {
   name: string;
   kind: Kind;
   target: string;
-  state: "ready" | "blocked" | "requested" | "failed" | "skipped";
+  /** `skipped`: not run because another action was blocked. `excluded`: left out by the user. */
+  state: "ready" | "blocked" | "requested" | "failed" | "skipped" | "excluded";
   message: string | null;
   command: Command | null;
+  /** What Windows would be asked to open, once the action passed its checks. */
+  detail: string | null;
+};
+
+/** What the project's last launch did, without command arguments or program output. */
+export type LastRun = {
+  ranAt: number;
+  profile: string;
+  items: Pick<LaunchItem, "actionId" | "name" | "kind" | "state" | "message">[];
 };
 
 export type Lighting = "theme" | "localTime" | "morning" | "day" | "evening" | "night";
@@ -93,7 +103,15 @@ export type Settings = {
   reduceMotion: boolean;
   terminal: "windowsTerminal" | "powerShell" | "commandPrompt";
   layout: "grid" | "list";
+  /** Catch me up, off until turned on. */
+  aiRecap: boolean;
+  aiModel: string;
 };
+
+/** One generated sentence and the checkpoints it cites. */
+export type Statement = { text: string; sources: number[]; commits?: string[] };
+export type Commit = { id: string; date: string; subject: string };
+export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
   theme: "system",
@@ -101,9 +119,20 @@ export const defaultSettings: Settings = {
   reduceMotion: false,
   terminal: "windowsTerminal",
   layout: "grid",
+  aiRecap: false,
+  aiModel: "qwen3:4b",
 };
 
-export type BackupSummary = { projects: number; checkpoints: number; resources: number; profiles: number };
+export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
+
+/** A reusable setup: resources, ordered profile actions, a cover and a suggested category. */
+export type Template = { id: number; name: string; categoryId: number | null; cover: number };
+/** `review`: it points outside the project, at the web, or carries arguments. */
+export type DraftItem = Item & { key: string; review: boolean };
+/** `slot` saves it without its target, which each new project fills in. */
+export type Choice = "keep" | "slot" | "omit";
+export type PreviewItem = { key: string; name: string; kind: Kind; target: string; problem: string | null; usedBy: string[] };
+export type TemplatePreview = { duplicate: string | null; items: PreviewItem[] };
 
 /** Where Quick Switch found the text. `sourceId` and `at` belong to that checkpoint, resource or profile. */
 export type Hit = {
@@ -128,6 +157,8 @@ export type AppError =
         | "archived"
         | "launch"
         | "storage"
+        | "recap"
+        | "cancelled"
         | "unknown";
       message: string;
     };
@@ -160,9 +191,16 @@ export const api = {
     invoke<void>("save_checkpoint", { projectId, ...draft }),
   openFolder: (projectId: number) => invoke<void>("open_folder", { projectId }),
   openTerminal: (projectId: number) => invoke<void>("open_terminal", { projectId }),
-  /** Without a profile, uses the default one. If an action is blocked, nothing opens unless `runAvailable`. */
-  resumeProject: (projectId: number, profileId: number | null, runAvailable: boolean) =>
-    invoke<LaunchItem[]>("resume_project", { projectId, profileId, runAvailable }),
+  /**
+   * Without a profile, uses the default one. If an action is blocked, nothing opens unless `runAvailable`.
+   * `actionIds` limits this run to some of the profile's actions.
+   */
+  resumeProject: (projectId: number, profileId: number | null, runAvailable: boolean, actionIds: number[] | null = null) =>
+    invoke<LaunchItem[]>("resume_project", { projectId, profileId, actionIds, runAvailable }),
+  /** The checks Resume would make. Nothing opens or changes. */
+  checkSetup: (projectId: number, profileId: number, actionIds: number[]) =>
+    invoke<LaunchItem[]>("check_setup", { projectId, profileId, actionIds }),
+  lastRun: (projectId: number) => invoke<LastRun | null>("last_run", { projectId }),
   runActions: (projectId: number, actionIds: number[]) =>
     invoke<LaunchItem[]>("run_actions", { projectId, actionIds }),
   approveCommand: (projectId: number, actionId: number, seen: Command) =>
@@ -201,6 +239,22 @@ export const api = {
   exportBackup: () => invoke<string | null>("export_backup"),
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
+  /** Reads only and keeps nothing. */
+  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[] = []) =>
+    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds }),
+  /** Runs `git log` in the project folder, only when the user asks. */
+  gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
+  stopRecap: () => invoke<void>("stop_recap"),
+  listTemplates: () => invoke<Template[]>("list_templates"),
+  templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
+  saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>
+    invoke<void>("save_template", { projectId, name, choices }),
+  deleteTemplate: (templateId: number) => invoke<void>("delete_template", { templateId }),
+  /** Reads only: how each item would resolve in `folder`. */
+  previewTemplate: (templateId: number, folder: string) => invoke<TemplatePreview>("preview_template", { templateId, folder }),
+  /** `fixes` gives an item a new target, or `null` to leave it out. */
+  createFromTemplate: (templateId: number, project: ProjectForm, nextStep: string, fixes: Record<string, string | null>) =>
+    invoke<number>("create_from_template", { templateId, project, nextStep, fixes }),
   previewBackup: (file: string) => invoke<BackupSummary>("preview_backup", { file }),
   restoreBackup: (file: string) => invoke<BackupSummary>("restore_backup", { file }),
 };

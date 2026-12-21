@@ -1,11 +1,11 @@
-import { Archive, ArchiveRestore, Ellipsis, FolderOpen, Pencil, Pin, PinOff, Play, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Ellipsis, FolderOpen, LayoutTemplate, Pencil, Pin, PinOff, Play, Star, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "./api";
 
 export type ProjectActions = {
   onOpen: (project: Project) => void;
-  /** Without a profile, the project's default one opens. */
-  onResume: (project: Project, profileId?: number) => void;
+  /** Without a profile, the project's default one opens. `actionIds` runs only those of its actions. */
+  onResume: (project: Project, profileId?: number, actionIds?: number[]) => void;
   onOpenFolder: (project: Project) => void;
   onFavorite: (project: Project) => void;
   /** Pins or unpins it above the library. Independent of favorites. */
@@ -14,6 +14,7 @@ export type ProjectActions = {
   onTrack: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;
+  onSaveTemplate: (project: Project) => void;
   onRemove: (project: Project) => void;
 };
 
@@ -67,6 +68,9 @@ export function ProjectTools({ project, actions, menu = false }: Props & { menu?
           </button>
           <button title="Edit project" aria-label={`Edit ${name}`} onClick={() => actions.onEdit(project)}>
             <Pencil />
+          </button>
+          <button title="Save as template" aria-label={`Save ${name} as template`} onClick={() => actions.onSaveTemplate(project)}>
+            <LayoutTemplate />
           </button>
         </>
       )}
@@ -148,6 +152,7 @@ function CardTools({ project, actions }: Props) {
           {item("Open folder", FolderOpen, actions.onOpenFolder)}
           {project.pin ? item("Unpin", PinOff, actions.onPin) : item("Pin", Pin, actions.onPin)}
           {item("Edit", Pencil, actions.onEdit)}
+          {item("Save as template", LayoutTemplate, actions.onSaveTemplate)}
           {item("Archive", Archive, actions.onArchive)}
           {item("Remove", Trash2, actions.onRemove)}
         </div>

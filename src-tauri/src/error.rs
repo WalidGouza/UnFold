@@ -12,11 +12,15 @@ pub enum AppError {
         position: usize,
         error: Box<AppError>,
     },
+    #[error("{name}: {error}")]
+    Item { name: String, error: Box<AppError> },
     #[error("This backup can't be restored. {0} Nothing was changed.")]
     Backup(String),
     #[error("This profile can't be imported. {0} Nothing was added.")]
     ProfileFile(String),
-    #[error("UnFold couldn't update its data. A copy from before the update is in {copy}. {error}")]
+    #[error(
+        "UnFold couldn't update its data. A copy from before the update is in {copy}. To go back, reinstall the previous version of UnFold, close it, and replace unfold.db with that copy. Details: {error}"
+    )]
     Update { copy: String, error: String },
     #[error("UnFold can't find {0}. Choose another terminal in Settings.")]
     NoTerminal(&'static str),
@@ -24,6 +28,12 @@ pub enum AppError {
     TargetMissing(String),
     #[error("This folder already belongs to {name}.")]
     Duplicate { id: i64, name: String },
+    #[error("{0} Your selected notes are shown instead.")]
+    Recap(String),
+    #[error("Stopped.")]
+    Cancelled,
+    #[error("{0}")]
+    Git(String),
     #[error("This project no longer exists.")]
     NotFound,
     #[error("This project is archived. Restore it first.")]
@@ -45,9 +55,11 @@ impl Serialize for AppError {
             AppError::Duplicate { id, name } => {
                 json!({ "kind": "duplicate", "message": message, "projectId": id, "projectName": name })
             }
-            AppError::Invalid(_) | AppError::Action { .. } | AppError::Backup(_) | AppError::ProfileFile(_) => json!({ "kind": "invalid", "message": message }),
+            AppError::Invalid(_) | AppError::Git(_) | AppError::Action { .. } | AppError::Item { .. } | AppError::Backup(_) | AppError::ProfileFile(_) => json!({ "kind": "invalid", "message": message }),
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
+            AppError::Recap(_) => json!({ "kind": "recap", "message": message }),
+            AppError::Cancelled => json!({ "kind": "cancelled", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
             AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),
