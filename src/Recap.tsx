@@ -1,10 +1,47 @@
 import { useEffect, useRef, useState } from "react";
-import { type Checkpoint, type GitHistory, type Statement, api, toAppError } from "./api";
-import { FormDialog } from "./Dialog";
+import { type Project, type RecapMode, type Checkpoint, type GitHistory, type Statement, api, toAppError } from "./api";
+import { Sparkles, ArrowRightCircle, X, SlidersHorizontal, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Time } from "./ui";
 
+export function RecapButton({
+  project,
+  expanded,
+  onClick,
+}: {
+  project: Project;
+  expanded?: boolean;
+  onClick: () => void;
+}) {
+  const days = Math.floor((Date.now() - project.lastActivityAt) / 86400000);
+  return (
+    <button
+      id={expanded === undefined ? undefined : "recap-trigger"}
+      className={"catch-action" + (days >= 7 ? " returning" : "")}
+      aria-label="Catch me up"
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      <Sparkles aria-hidden /> Catch me up{days >= 30 && <span>{days} days away</span>}
+    </button>
+  );
+}
+
+const modes = {
+  quick: ["Quick", "Up to three takeaways from your selected sources."],
+  detailed: ["Detailed", "Changes, decisions, blockers and a possible next move."],
+  overview: ["Project overview", "Purpose and milestones across the checkpoints you select."],
+} as const;
+const headings = {
+  progress: "Where you left off",
+  changes: "What changed",
+  decisions: "Decisions",
+  blockers: "Blockers",
+  inconsistencies: "Worth checking",
+  suggestion: "Suggested next step",
+};
 type Props = {
   selected?: string[];
+  working?: string;
   projectId: number;
   /** Newest first, as the history shows them. */
   checkpoints: Checkpoint[];
@@ -42,8 +79,24 @@ function Note({ checkpoint }: { checkpoint: Checkpoint }) {
  * Shows exactly what goes to the local model before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, selected }: Props) {
+export function Briefing({ projectId, checkpoints, model, onClose, selected, working }: Props) {
+  const key = "unfold.recap.mode." + projectId;
+  const [mode, setMode] = useState<RecapMode>(() => {
+    const stored = localStorage.getItem(key);
+    return stored === "detailed" || stored === "overview" ? stored : "quick";
+  });
   const offered = checkpoints.slice(0, 3);
+  const panel = useRef<HTMLElement>(null);
+  const [custom, setCustom] = useState(!!selected || !offered.length);
+  const [older, setOlder] = useState(false);
+  const [loading, setLoading] = useState(!!selected?.length);
+  const active = useRef(false);
+  useEffect(() => {
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
+  const candidates = checkpoints.filter((c, i) => older || i < 3 || c.decisionPinned);
+
   const [chosen, setChosen] = useState(() => new Set(offered.map(({ id }) => id)));
   const [recap, setRecap] = useState<Statement[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -53,8 +106,8 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, select
   const [chosenCommits, setChosenCommits] = useState(() => new Set<string>());
   /** A newer run, a change of choice or closing makes an answer stale. */
   const run = useRef(0);
-  const ids = offered.filter(({ id }) => chosen.has(id)).map(({ id }) => id);
-  const byId = new Map(offered.map((checkpoint) => [checkpoint.id, checkpoint]));
+  const ids = checkpoints.filter(({ id }) => chosen.has(id)).map(({ id }) => id);
+  const byId = new Map(checkpoints.map((checkpoint) => [checkpoint.id, checkpoint]));
   const nextStep = checkpoints[0]?.nextStep ?? "";
   const commitIds = git?.commits.filter(({ id }) => chosenCommits.has(id)).map(({ id }) => id) ?? [];
   const subjects = new Map(git?.commits.map((commit) => [commit.id, commit.subject]));
@@ -63,7 +116,7 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, select
   useEffect(
     () => () => {
       run.current++;
-      void api.stopRecap();
+      if (active.current) void api.stopRecap();
     },
     [],
   );
@@ -81,19 +134,30 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, select
   useEffect(() => {
     if (!selected?.length) return;
     let current = true;
-    api.gitHistory(projectId).then((history) => {
-      if (!current) return;
-      const matched = history.commits.filter(c => selected.some(id => id.startsWith(c.id)));
-      setGit(history);
-      setChosenCommits(new Set(matched.map(c => c.id)));
-      if (matched.length !== selected.length) setGitProblem("Some selections left the recent history. Review the list before writing.");
-    }).catch(error => { if (current) setGitProblem(toAppError(error).message); })
-      .finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
+    api
+      .gitHistory(projectId)
+      .then((history) => {
+        if (!current) return;
+        const matched = history.commits.filter((c) => selected.some((id) => id.startsWith(c.id)));
+        setGit(history);
+        setChosenCommits(new Set(matched.map((c) => c.id)));
+        if (matched.length !== selected.length)
+          setGitProblem("Some selections left the recent history. Review the list before writing.");
+      })
+      .catch((error) => {
+        if (current) setGitProblem(toAppError(error).message);
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
   }, [projectId, selected]);
-  const [loading,setLoading] = useState(!!selected?.length);
-
   async function readGit() {
+    if (loading || writing) return;
+    setLoading(true);
+    setRecap(null);
     setGitProblem(null);
     try {
       const history = await api.gitHistory(projectId);
@@ -102,99 +166,199 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, select
       setChosenCommits(new Set(history.commits.slice(0, 5).map(({ id }) => id)));
     } catch (error) {
       setGitProblem(toAppError(error).message);
+    } finally {
+      setLoading(false);
     }
   }
 
   async function write() {
     if (loading || writing || !anything) return;
     const mine = ++run.current;
+    active.current = true;
     setWriting(true);
+    setCustom(false);
     setRecap(null);
     setProblem(null);
     try {
-      const statements = await api.catchMeUp(projectId, ids, commitIds);
+      const statements = await api.catchMeUp(projectId, ids, commitIds, mode);
       if (run.current === mine) setRecap(statements);
     } catch (error) {
       const { kind, message } = toAppError(error);
-      if (run.current === mine && kind !== "cancelled") setProblem(message);
+      if (run.current === mine && kind !== "cancelled") {
+        setCustom(true);
+        setProblem(message);
+      }
     }
-    if (run.current === mine) setWriting(false);
+    if (run.current === mine) {
+      active.current = false;
+      setWriting(false);
+    }
   }
 
   function stop() {
     run.current++;
+    active.current = false;
     setWriting(false);
     void api.stopRecap();
   }
 
+  const decisions = checkpoints.filter((c) => chosen.has(c.id) && c.decision);
+  const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
   return (
-    <FormDialog title="Catch me up" dirty={false} submitOnly submitLabel="Done" onSave={async () => {}} onSaved={onClose} onClose={onClose}>
-      <p className="next-step">
-        <b>Next step, as you saved it:</b> {nextStep || "None saved."}
-      </p>
-      <fieldset className="checklist" disabled={writing}>
-        <legend>Notes sent to {model} on this computer</legend>
-        {offered.map((checkpoint) => (
-          <label key={checkpoint.id} className="choice note">
-            <input type="checkbox" checked={chosen.has(checkpoint.id)} onChange={(e) => setChosen(toggle(chosen, checkpoint.id, e.target.checked))} />
-            <span>
-              <Time at={checkpoint.createdAt} />
-              <Note checkpoint={checkpoint} />
-            </span>
-          </label>
-        ))}
-        <small>Only this text is sent. No files, paths, commands or other projects.</small>
-      </fieldset>
-      <fieldset className="checklist" disabled={writing}>
-        <legend>Commits sent to {model}</legend>
-        {loading ? <small role="status">Checking recent commits…</small> : git ? (
-          <>
-            <small>Branch: {git.branch ?? "none checked out"}</small>
-            {git.commits.map((commit) => (
-              <label key={commit.id} className="choice">
+    <section
+      className="briefing"
+      ref={panel}
+      aria-label="Catch me up"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className="line">
+        <h2>
+          <Sparkles aria-hidden />
+          Catch me up
+        </h2>
+        <small>Local · {model}</small>
+        <button onClick={onClose} aria-label="Close recap">
+          <X />
+        </button>
+      </div>
+      <div className="brief-options">
+        <div role="group" aria-label="Recap mode">
+          {(Object.keys(modes) as RecapMode[]).map((m) => (
+            <button
+              key={m}
+              disabled={writing}
+              aria-pressed={mode === m}
+              onClick={() => {
+                if (mode === m) return;
+                setMode(m);
+                localStorage.setItem(key, m);
+                setRecap(null);
+                setProblem(null);
+              }}
+            >
+              {modes[m][0]}
+            </button>
+          ))}
+        </div>
+        <small>{modes[mode][1]}</small>
+      </div>
+      <div className="brief-step">
+        <ArrowRightCircle aria-hidden />
+        <b>Saved next step</b>
+        <span>{nextStep || "None saved."}</span>
+      </div>
+      {working && <small>Working tree · {working} · Displayed locally only</small>}
+      {mode === "overview" && checkpoints.length > 3 && !older && (
+        <small>
+          Only the latest three checkpoints are preselected. Choose older milestones in Customize context for a broader
+          overview.
+        </small>
+      )}
+      <div className="line brief-controls">
+        <small>
+          <Clock3 aria-hidden />
+          {count(ids.length, "checkpoint")} · {count(decisions.length, "decision")}
+        </small>
+        <small>
+          <GitCommitHorizontal aria-hidden />
+          {count(commitIds.length, "commit")}
+        </small>
+        <button disabled={writing} aria-expanded={custom} onClick={() => setCustom(!custom)}>
+          <SlidersHorizontal />
+          Customize context
+        </button>
+        {writing ? (
+          <button onClick={stop}>Stop</button>
+        ) : (
+          <button className="primary" disabled={loading || !anything} onClick={write}>
+            <Sparkles />
+            {problem ? "Retry" : recap ? "Regenerate" : "Generate recap"}
+          </button>
+        )}
+      </div>
+      <div role="status" className={writing ? "writing" : ""}>
+        {writing
+          ? "Writing on this computer…"
+          : !anything && !loading
+            ? "Choose a checkpoint or read Git history to get started."
+            : ""}
+      </div>
+      {problem && <p role="alert">{problem}</p>}
+      {gitProblem && <p role="alert">{gitProblem}</p>}
+      {custom && (
+        <div className="brief-sources">
+          <fieldset className="checklist" disabled={writing}>
+            <legend>Notes sent to {model} on this computer</legend>
+            {candidates.map((checkpoint) => (
+              <label key={checkpoint.id} className="choice note">
                 <input
                   type="checkbox"
-                  checked={chosenCommits.has(commit.id)}
-                  onChange={(e) => setChosenCommits(toggle(chosenCommits, commit.id, e.target.checked))}
+                  checked={chosen.has(checkpoint.id)}
+                  onChange={(e) => setChosen(toggle(chosen, checkpoint.id, e.target.checked))}
                 />
                 <span>
-                  <code>{commit.id}</code> {commit.subject} <small>{commit.date}</small>
+                  <Time at={checkpoint.createdAt} />
+                  {checkpoint.decisionPinned && " · Pinned decision"}
+                  <Note checkpoint={checkpoint} />
                 </span>
               </label>
             ))}
-            {!git.commits.length && <small>No commits yet.</small>}
-            <small>Only the branch name and the ticked commit messages are sent. No code or changes.</small>
-          </>
-        ) : (
-          <div className="line">
-            <button type="button" onClick={readGit}>
-              Read Git history
-            </button>
-            <small>Runs git log in this project's folder. Nothing is sent until you write the recap.</small>
-          </div>
-        )}
-        {gitProblem && <small role="alert">{gitProblem}</small>}
-      </fieldset>
-      <div className="line">
-        {writing ? (
-          <button type="button" onClick={stop}>
-            Stop
-          </button>
-        ) : (
-          <button type="button" aria-disabled={loading || !anything} onClick={write}>
-            Write recap
-          </button>
-        )}
-        <small role="status">{writing ? "Writing on this computer…" : anything ? "" : "Choose at least one note or commit."}</small>
-      </div>
-      {problem && <p role="alert">{problem}</p>}
+            {!candidates.length && <small>No checkpoints yet. Wrap up a session or select commits.</small>}
+            {!older && candidates.length < checkpoints.length && (
+              <button onClick={() => setOlder(true)}>Show older checkpoints</button>
+            )}
+            <small>
+              Only checked notes and decisions go to the local model. The latest three checkpoints are selected by
+              default.
+            </small>
+          </fieldset>
+          <fieldset className="checklist" disabled={writing}>
+            <legend>Commits sent to {model}</legend>
+            {loading ? (
+              <small role="status">Checking recent commits…</small>
+            ) : git ? (
+              <>
+                <small>Branch: {git.branch ?? "none checked out"}</small>
+                {git.commits.map((commit) => (
+                  <label key={commit.id} className="choice">
+                    <input
+                      type="checkbox"
+                      checked={chosenCommits.has(commit.id)}
+                      onChange={(e) => setChosenCommits(toggle(chosenCommits, commit.id, e.target.checked))}
+                    />
+                    <span>
+                      <code>{commit.id}</code> {commit.subject} <small>{commit.date}</small>
+                    </span>
+                  </label>
+                ))}
+                {!git.commits.length && <small>No commits yet.</small>}
+                <small>Only the branch name and the ticked commit messages are sent. No code or changes.</small>
+              </>
+            ) : (
+              <div className="line">
+                <button type="button" onClick={readGit}>
+                  Read Git history
+                </button>
+                <small>Runs git log in this project's folder. Nothing is sent until you write the recap.</small>
+              </div>
+            )}
+          </fieldset>
+        </div>
+      )}
       {recap && (
         <section className="recap" aria-label="Generated recap">
-          <small>Generated by {model}. Check each statement against its notes: a source doesn’t prove it’s right.</small>
+          <small>Generated by {model}. Verify each statement against its sources.</small>
           <ul>
             {recap.map((statement, i) => (
               <li key={i}>
-                {statement.text}
+                <small>{headings[statement.section ?? (statement.commits?.length ? "changes" : "progress")]}</small>
+                <span>{statement.text}</span>
                 {statement.sources.map((id) => (
                   <details key={id}>
                     <summary>
@@ -216,6 +380,6 @@ export function CatchMeUpDialog({ projectId, checkpoints, model, onClose, select
           </ul>
         </section>
       )}
-    </FormDialog>
+    </section>
   );
 }

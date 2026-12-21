@@ -450,3 +450,46 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .git-items li { display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; padding:10px 4px; border-bottom:1px solid var(--line); }
 .git-items input { accent-color:var(--accent); width:17px; height:17px; flex:none; }
 .git-items code { white-space:pre-wrap; }
+
+/* Briefing belongs to the workspace, without a focus trap. */
+.hero .catch-action, .briefing {
+  border-color:color-mix(in srgb,var(--accent) 26%,var(--edge));
+  background:linear-gradient(115deg,var(--tint),transparent 68%),var(--panel);
+}
+.hero .catch-action, .briefing h2 svg, .brief-step svg, .briefing .recap li>small {color:var(--accent)}
+.hero .catch-action.returning {box-shadow:0 0 0 3px #9081ff30,0 3px 16px #6461f626}
+.catch-action span {font-size:12px;border-left:1px solid var(--edge);padding-left:8px}
+.briefing {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin:16px 0;scroll-margin:20px}
+.briefing:focus {outline:none}
+.briefing:focus-visible {outline:3px solid var(--focus)}
+.brief-options,.brief-options [role=group],.brief-step,.brief-controls small {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.brief-options [role=group] {background:var(--fill);border-radius:13px;padding:4px;gap:2px}
+.brief-options button {box-shadow:none;background:none;border:0;padding:7px 12px}
+.brief-options [aria-pressed=true] {background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
+.brief-step {overflow-wrap:anywhere}
+.brief-controls small {gap:5px}
+.brief-controls small:nth-child(2) {margin-right:auto}
+.briefing [role=status]:empty {display:none}
+.brief-sources {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:20px;border-top:1px solid var(--line);padding-top:15px}
+.brief-sources fieldset {min-width:0;align-content:start;max-height:370px;overflow:auto}
+.brief-sources label {align-items:flex-start;cursor:pointer}
+.brief-sources label:has(:checked) {background:var(--tint)}
+.briefing .recap {background:var(--panel);padding:18px;gap:14px;border-style:solid}
+.briefing .recap ul {padding:0;list-style:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px}
+.briefing .recap li {display:grid;align-content:start;gap:5px;min-width:0;overflow-wrap:anywhere}
+.briefing .recap li>small {font-weight:610}
+.briefing dl {white-space:pre-wrap;overflow-wrap:anywhere}
+.overview-row {margin-bottom:17px}
+.overview-row>.repository {margin-bottom:0;align-content:start}
+.overview-row>section:only-child,.history-panel {grid-column:1/-1}
+.overview-row .repository p {margin:0;font-size:15px}
+.overview-row .repository h2 {margin:0}
+.writing {background:linear-gradient(95deg,var(--tint),transparent,var(--tint));background-size:200%;padding:12px;border-radius:12px}
+@media(prefers-reduced-motion:no-preference){
+ .briefing,.brief-sources,.briefing .recap li {animation:revealBrief .26s var(--ease) backwards}
+ .briefing .recap li:nth-child(n+2){animation-delay:60ms}
+ .briefing .recap li:nth-child(n+3){animation-delay:120ms}
+ .writing {animation:writing 1.8s linear infinite}
+}
+@keyframes writing {to{background-position:200% 0}}
+@keyframes revealBrief {from{opacity:0;transform:translateY(-6px)}}

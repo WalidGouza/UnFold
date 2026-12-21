@@ -5,7 +5,7 @@ import { api, type RepositoryReport, toAppError } from "./api";
 const views = ["Overview", "Changes", "Commit history"] as const;
 
 /** Mounted per project/root pair. No worktree inspection until the user requests it. */
-export function RepositoryPanel({ projectId, onRecap }: { projectId: number; onRecap?: (ids: string[]) => void }) {
+export function RepositoryPanel({ projectId, onRecap, onChecked }: { onChecked: (text?:string)=>void; projectId: number; onRecap?: (ids: string[]) => void }) {
   const [present, setPresent] = useState(false);
   const [report, setReport] = useState<RepositoryReport>();
   const [error, setError] = useState("");
@@ -36,8 +36,11 @@ export function RepositoryPanel({ projectId, onRecap }: { projectId: number; onR
       setPresent(true);
       setReport(next);
       setSelected((ids) => ids.filter((id) => next.commits.some((c) => c.id === id)));
-      setChecked(new Date().toLocaleTimeString());
+      const at = new Date().toLocaleTimeString();
+      setChecked(at);
+      onChecked(`${next.branch ?? "Detached HEAD"} · ${next.total} changed paths · ${next.conflicts} conflicts · checked ${at}`);
     } catch (e) {
+      onChecked();
       setReport(undefined);
       setError(toAppError(e).message);
     } finally {

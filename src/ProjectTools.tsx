@@ -1,8 +1,9 @@
-import { Archive, ArchiveRestore, Ellipsis, FolderOpen, LayoutTemplate, Pencil, Pin, PinOff, Play, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Ellipsis, FolderOpen, LayoutTemplate, Pencil, Pin, PinOff, Sparkles, Play, Star, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "./api";
 
 export type ProjectActions = {
+  onRecap?: (project: Project) => void;
   onOpen: (project: Project) => void;
   /** Without a profile, the project's default one opens. `actionIds` runs only those of its actions. */
   onResume: (project: Project, profileId?: number, actionIds?: number[]) => void;
@@ -149,6 +150,7 @@ function CardTools({ project, actions }: Props) {
       </button>
       {open && (
         <div className="popup" role="group" aria-label={`Actions for ${name}`}>
+          {actions.onRecap && item("Catch me up", Sparkles, actions.onRecap)}
           {item("Open folder", FolderOpen, actions.onOpenFolder)}
           {project.pin ? item("Unpin", PinOff, actions.onPin) : item("Pin", Pin, actions.onPin)}
           {item("Edit", Pencil, actions.onEdit)}

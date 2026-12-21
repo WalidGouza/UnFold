@@ -109,7 +109,8 @@ export type Settings = {
 };
 
 /** One generated sentence and the checkpoints it cites. */
-export type Statement = { text: string; sources: number[]; commits?: string[] };
+export type RecapMode = "quick" | "detailed" | "overview";
+export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion"; text: string; sources: number[]; commits?: string[] };
 export type Commit = { id: string; date: string; subject: string };
 export type RepositoryReport = {
   branch: string | null;
@@ -253,8 +254,8 @@ export const api = {
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
   /** Reads only and keeps nothing. */
-  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[] = []) =>
-    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds }),
+  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[], mode: RecapMode) =>
+    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds, mode }),
   /** Runs `git log` in the project folder, only when the user asks. */
   gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
   stopRecap: () => invoke<void>("stop_recap"),

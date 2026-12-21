@@ -158,8 +158,7 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
           <span>
             <b>Catch me up</b>
             <small>
-              A short recap of the notes you choose, written by a model on this computer. Needs Ollama, installed
-              separately. Nothing is sent online, and nothing is saved.
+              Show Catch me up in the Library and workspace. Generate a briefing from selected notes and optional Git history using Ollama on this computer. UnFold remembers the mode, not the generated text.
             </small>
           </span>
           <input

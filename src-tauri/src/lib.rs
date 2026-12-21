@@ -57,9 +57,10 @@ async fn catch_me_up(
     project_id: i64,
     checkpoint_ids: Vec<i64>,
     commit_ids: Vec<String>,
+    mode: Option<recap::Mode>,
 ) -> Result<Vec<Statement>> {
     library
-        .catch_me_up(project_id, checkpoint_ids, commit_ids)
+        .briefing(project_id, checkpoint_ids, commit_ids, mode.unwrap_or_default())
         .await
 }
 

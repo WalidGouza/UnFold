@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, LayoutGrid, List, PinOff, Plus } from "lucide-react";
 import { type Project, type Status, statuses } from "./api";
 import { FolderBadge } from "./Cover";
+import { RecapButton } from "./Recap";
 import { Hero } from "./Hero";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { StatusBadge, Time, statusLabel } from "./ui";
@@ -72,6 +73,7 @@ export function Library(props: Props) {
       {latest && (
         <Hero project={latest} eyebrow="Continue" title={<h2>{latest.name}</h2>}>
           <ResumeButton project={latest} actions={actions} resuming={resuming} />
+          {actions.onRecap && <RecapButton project={latest} onClick={() => actions.onRecap?.(latest)} />}
           <button onClick={() => actions.onOpen(latest)}>View workspace</button>
         </Hero>
       )}
