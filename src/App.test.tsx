@@ -1268,7 +1268,7 @@ test("M6.5: no repository panel or status scan for an ordinary project", async (
   expect(calls("repository_report")).toHaveLength(0);
 });
 
-test("M6.5: inspect on demand, retry and select subjects without passing paths to AI", async () => {
+test("M6.5: reads Git on opening and on return, retries, and selects subjects without passing paths to AI", async () => {
   commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
   commands.repository_marker = () => true;
   commands.repository_report = () => {
@@ -1283,9 +1283,8 @@ test("M6.5: inspect on demand, retry and select subjects without passing paths t
   render(<App />);
   await openWorkspace();
   const panel = within(await screen.findByRole("region", { name: "Repository" }));
-  expect(calls("repository_report")).toHaveLength(0);
-  await userEvent.click(panel.getByText("Check Git"));
   await panel.findByText("Could not inspect.");
+  expect(calls("repository_report")).toHaveLength(1);
   commands.repository_report = () => ({
     branch: "main",
     commits: commits.map(c => ({ ...c, id: c.id.padEnd(40, "0"), timestamp: 100 })),
@@ -1297,6 +1296,9 @@ test("M6.5: inspect on demand, retry and select subjects without passing paths t
   panel.getByText("private notes.txt");
   panel.getByText("Staged · Unstaged");
   expect(calls("repository_report")[1]).toEqual(["repository_report", { projectId: 1 }]);
+  expect(panel.queryByRole("button", { name: /Git$|Retry/ })).toBeNull();
+  fireEvent.focus(window);
+  await waitFor(() => expect(calls("repository_report")).toHaveLength(3));
   await userEvent.click(panel.getByText("Commit history"));
   await userEvent.click(panel.getByRole("checkbox", { name: /Add panel/ }));
   await userEvent.click(panel.getByText(/Review in Catch me up/));
@@ -1321,9 +1323,10 @@ test("M6.5.3: remembering Git needs consent, and a problem shows without losing 
   commands.repository_marker = () => false;
   commands.list_projects = () => [{ ...storefront, gitSnapshots: true }];
   commands.list_checkpoints = () => [
-    { ...checkpoint, id: 2, git: { problem: "The project folder can't be reached.", branch: null, head: null, total: null } },
-    { ...checkpoint, git: { problem: null, branch: "main", head: "a81fff6b".padEnd(40, "0"), total: 1 } },
+    { ...checkpoint, id: 2, git: { problem: "The project folder can't be reached.", branch: null, head: null, total: null, moved: false } },
+    { ...checkpoint, git: { problem: null, branch: "main", head: "a81fff6b".padEnd(40, "0"), total: 1, moved: false } },
   ];
+  const read = calls("repository_report").length;
   commands.save_checkpoint = () => "The project folder can't be reached.";
   render(<App />);
   await openWorkspace();
@@ -1335,7 +1338,68 @@ test("M6.5.3: remembering Git needs consent, and a problem shows without losing 
   dialog.getByText(/changed file names are saved too/);
   await userEvent.click(dialog.getByRole("button", { name: "Save checkpoint" }));
   await screen.findByText("Checkpoint saved, without its Git state. The project folder can't be reached.");
-  expect(calls("repository_report")).toEqual([]);
+  screen.getByText("No Git repository in the project folder.");
+  expect(calls("repository_report")).toHaveLength(read);
+});
+
+test("M6.5.4: compares with the latest checkpoint, never silently with an older one", async () => {
+  const git = { problem: null, branch: "main", head: "a".repeat(40), total: 1, moved: false };
+  const flags = { staged: false, unstaged: true, untracked: false, conflict: false, unreadable: false };
+  commands.repository_marker = () => true;
+  const report = {
+    branch: "main", commits: [], changes: [], total: 0, staged: 0, unstaged: 0, untracked: 0, unreadable: 0, conflicts: 0,
+  };
+  commands.repository_report = () => report;
+  commands.list_projects = () => [{ ...storefront, gitSnapshots: true }];
+  commands.list_checkpoints = () => [
+    { ...checkpoint, id: 4 },
+    { ...checkpoint, id: 3, git },
+    { ...checkpoint, id: 2, git: { ...git, moved: true } },
+  ];
+  const found = {
+    relation: { kind: "ahead" }, ahead: 14, behind: 0,
+    savedBranch: "main", savedHead: "a".repeat(40), branch: "feature", head: "b".repeat(40),
+    files: [
+      { path: "new.txt", oldPath: "old.txt", status: "Renamed", lines: [0, 0], dirtyAtCheckpoint: false },
+      { path: "image.bin", oldPath: null, status: "Added", lines: null, dirtyAtCheckpoint: true },
+    ],
+    fileTotal: 2, added: 0, removed: 0, uncounted: 1,
+    changes: [{ ...flags, path: "now.txt", already: false }, { ...flags, path: "before.txt", already: true }],
+    total: 3, unreadable: 0, savedTruncated: false,
+  };
+  commands.since_checkpoint = () => found;
+  render(<App />);
+  await openWorkspace();
+  const panel = within(await screen.findByRole("region", { name: "Repository" }));
+  await userEvent.click(await panel.findByText("Since checkpoint"));
+  // The latest has no Git state: it says so, and compares with nothing.
+  panel.getByText(/^No Git state was saved with this checkpoint/);
+  expect(calls("since_checkpoint")).toEqual([]);
+  const picker = panel.getByRole("combobox", { name: "Compare with" });
+  expect(within(picker).getAllByRole("option")).toHaveLength(2);
+
+  await userEvent.selectOptions(picker, "3");
+  await panel.findByText("14 commits since this checkpoint.");
+  expect(calls("since_checkpoint")).toEqual([["since_checkpoint", { projectId: 1, checkpointId: 3 }]]);
+  panel.getByText("Then: main · aaaaaaaa", { exact: false });
+  panel.getByText("old.txt → new.txt");
+  panel.getByText("Renamed · +0 −0");
+  panel.getByText("Added · lines not counted · already being edited at the checkpoint");
+  panel.getByText("now.txt");
+  panel.getByText("before.txt");
+  panel.getByText("1 more path not shown.");
+
+  // Split histories give both sides and no list of "new" files. Only a changed repository compares again.
+  commands.since_checkpoint = () => ({ ...found, relation: { kind: "diverged" }, ahead: 1, behind: 2, files: [] });
+  const compared = calls("since_checkpoint").length;
+  fireEvent.focus(window);
+  await waitFor(() => expect(calls("repository_report")).toHaveLength(2));
+  expect(calls("since_checkpoint")).toHaveLength(compared);
+  commands.repository_report = () => ({ ...report, branch: "feature" });
+  fireEvent.focus(window);
+  await panel.findByText(/1 commit only on the current side, 2 commits only on the saved side/);
+  expect(panel.queryByText(/since this checkpoint\./)).toBeNull();
+  expect([...calls("save_checkpoint"), ...calls("resume_project")]).toEqual([]);
 });
 
 test("M6.5b: Library opens an inline briefing and only Generate calls the model", async () => {

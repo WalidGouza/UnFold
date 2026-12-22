@@ -436,13 +436,17 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .recap summary { display: flex; gap: 4px; font-weight: 500; font-size: 0.9em; }
 .recap summary::after { margin-left: auto; font-size: 18px; }
 
-/* Local repository, opened on demand. */
+/* Local repository. */
 .repository { display:grid; gap:12px; margin-bottom:18px; padding:18px 22px; }
 .repository h2 svg, .git-facts svg { color:var(--accent); }
 .repository .line, .repository .flex, .git-facts, .git-counts { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 .repository button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
 .repository > button { justify-self:start; }
 .repository .choice small { display:block; }
+.since { display:grid; gap:10px; }
+.since h3 { margin:8px 0 0; }
+.since .git-items li { display:grid; justify-content:start; gap:2px; }
+.repository h2 { flex:1 0 auto; white-space:nowrap; }
 .git-facts strong, .git-items label { display:flex; align-items:center; gap:7px; overflow-wrap:anywhere; }
 .git-facts span { color:var(--sub); overflow-wrap:anywhere; }
 .git-counts span { border-radius:12px; background:var(--fill); padding:8px 13px; font-size:14px; }

@@ -210,6 +210,16 @@ async fn set_git_snapshots(library: State<'_, Library>, project_id: i64, on: boo
     library.set_git_snapshots(project_id, on).await
 }
 
+/// Reads only, when the user opens or refreshes the comparison.
+#[tauri::command]
+async fn since_checkpoint(
+    library: State<'_, Library>,
+    project_id: i64,
+    checkpoint_id: i64,
+) -> Result<repository::Since> {
+    library.since_checkpoint(project_id, checkpoint_id).await
+}
+
 #[tauri::command]
 async fn set_resource_tracked(
     library: State<'_, Library>,
@@ -549,6 +559,7 @@ pub fn run() {
             set_pins,
             set_tracking,
             set_git_snapshots,
+            since_checkpoint,
             set_resource_tracked,
             check_changes,
             set_decision_pinned,

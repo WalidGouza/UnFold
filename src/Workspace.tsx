@@ -334,6 +334,7 @@ export function Workspace(props: Props) {
         <RepositoryPanel
           key={JSON.stringify([project.id, project.rootPath])}
           projectId={project.id}
+          checkpoints={checkpoints}
           remember={project.gitSnapshots}
           onRemember={(on) => actions.onRememberGit(project, on)}
           onChecked={setWorking}

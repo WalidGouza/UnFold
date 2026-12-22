@@ -38,7 +38,7 @@ export type Checkpoint = {
   decision: string;
   decisionPinned: boolean;
   /** The Git state saved with it. `problem` says why it couldn't be read; `head` is empty before the first commit. */
-  git: { problem: string | null; branch: string | null; head: string | null; total: number | null } | null;
+  git: { problem: string | null; branch: string | null; head: string | null; total: number | null; moved: boolean } | null;
 };
 
 export type ProjectForm = {
@@ -126,6 +126,33 @@ export type RepositoryReport = {
   conflicts: number;
   untracked: number;
   unreadable: number;
+};
+/** The repository now, against a checkpoint's Git state. `ahead` and `behind` count commits on each side. */
+export type Since = {
+  relation: { kind: "same" | "ahead" | "behind" | "diverged" } | { kind: "unavailable"; reason: string };
+  ahead: number;
+  behind: number;
+  savedBranch: string | null;
+  savedHead: string | null;
+  branch: string | null;
+  head: string | null;
+  files: {
+    path: string;
+    oldPath: string | null;
+    status: string;
+    /** Added and removed. Empty when they can't be counted. */
+    lines: [number, number] | null;
+    dirtyAtCheckpoint: boolean;
+  }[];
+  fileTotal: number;
+  added: number;
+  removed: number;
+  uncounted: number;
+  /** `already`: same path and status at the checkpoint. */
+  changes: (RepositoryReport["changes"][number] & { already: boolean })[];
+  total: number;
+  unreadable: number;
+  savedTruncated: boolean;
 };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
@@ -228,6 +255,8 @@ export const api = {
   setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
   /** Turning it off forgets the project's saved Git states. */
   setGitSnapshots: (projectId: number, on: boolean) => invoke<void>("set_git_snapshots", { projectId, on }),
+  /** Reads the repository only. Never moves the baseline. */
+  sinceCheckpoint: (projectId: number, checkpointId: number) => invoke<Since>("since_checkpoint", { projectId, checkpointId }),
   setResourceTracked: (projectId: number, resourceId: number, tracked: boolean) =>
     invoke<void>("set_resource_tracked", { projectId, resourceId, tracked }),
   /** Reads the size and date of the tracked files only. Never moves the baseline. */

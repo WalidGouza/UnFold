@@ -425,12 +425,14 @@ impl Library {
 
     pub async fn checkpoints(&self, project_id: i64) -> Result<Vec<Checkpoint>> {
         Ok(sqlx::query_as(
-            "SELECT id, progress, next_step, created_at, decision, decision_pinned,
+            "SELECT k.id, k.progress, k.next_step, k.created_at, k.decision, k.decision_pinned,
                     iif(g.checkpoint_id IS NULL, NULL, json_object(
-                        'problem', g.problem, 'branch', g.branch, 'head', g.head, 'total', g.total
+                        'problem', g.problem, 'branch', g.branch, 'head', g.head, 'total', g.total,
+                        'moved', json(iif(g.root_path = p.root_path, 'false', 'true'))
                     )) AS git
-             FROM checkpoints LEFT JOIN git_snapshots g ON g.checkpoint_id = id
-             WHERE project_id = ? ORDER BY id DESC",
+             FROM checkpoints k JOIN projects p ON p.id = k.project_id
+             LEFT JOIN git_snapshots g ON g.checkpoint_id = k.id
+             WHERE k.project_id = ? ORDER BY k.id DESC",
         )
         .bind(project_id)
         .fetch_all(&self.db)

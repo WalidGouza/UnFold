@@ -14,11 +14,13 @@ use crate::{
     error::{AppError, Result},
     launch::locate,
     library::{Library, now_ms},
-    repository::Snapshot,
+    repository::{self, Baseline, Change, Since, Snapshot},
 };
 
 /// How long saving a checkpoint waits for Git.
 const GIT_WAIT: Duration = Duration::from_secs(5);
+/// A comparison reads more, and the user is waiting for it.
+const COMPARE_WAIT: Duration = Duration::from_secs(30);
 
 /// The Git state shown with a checkpoint. A `problem` says why there is none.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -27,6 +29,19 @@ pub struct GitState {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub total: Option<i64>,
+    /// The project's folder changed since, so there is nothing to compare.
+    pub moved: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct SavedSnapshot {
+    root_path: String,
+    problem: Option<String>,
+    common_dir: Option<String>,
+    branch: Option<String>,
+    head: Option<String>,
+    total: Option<i64>,
+    changes: Option<Json<Vec<Change>>>,
 }
 
 /// What reading one file's metadata found.
@@ -121,6 +136,47 @@ impl Library {
         Ok(Some(
             bounded(GIT_WAIT, move || platform.snapshot(&root)).await,
         ))
+    }
+
+    /// Compares the repository now with the one saved with this checkpoint. Changes nothing,
+    /// and never falls back to another checkpoint.
+    pub async fn since_checkpoint(&self, project_id: i64, checkpoint_id: i64) -> Result<Since> {
+        let root = self.active_root(project_id).await?;
+        let saved: Option<SavedSnapshot> = sqlx::query_as(
+            "SELECT g.root_path, g.problem, g.common_dir, g.branch, g.head, g.total, g.changes
+             FROM git_snapshots g JOIN checkpoints k ON k.id = g.checkpoint_id
+             WHERE k.id = ? AND k.project_id = ?",
+        )
+        .bind(checkpoint_id)
+        .bind(project_id)
+        .fetch_optional(&self.db)
+        .await?;
+        let refused = |reason: &str| Err(AppError::Git(reason.into()));
+        let Some(saved) = saved else {
+            return refused("No Git state was saved with this checkpoint.");
+        };
+        if let Some(problem) = saved.problem {
+            return refused(&format!(
+                "Git couldn't be read at this checkpoint. {problem}"
+            ));
+        }
+        if saved.root_path != root {
+            return refused(
+                "The project's folder has changed. Save a new checkpoint to compare from.",
+            );
+        }
+        let baseline = Baseline {
+            common_dir: saved.common_dir.unwrap_or_default(),
+            branch: saved.branch,
+            head: saved.head,
+            total: saved.total.unwrap_or_default(),
+            changes: saved.changes.map(|json| json.0).unwrap_or_default(),
+        };
+        bounded(COMPARE_WAIT, move || {
+            repository::since(Path::new(&root), &baseline)
+        })
+        .await
+        .map_err(AppError::Git)
     }
 
     /// Only files can be tracked. Untracking one forgets its baselines.
@@ -684,6 +740,63 @@ mod tests {
         assert_eq!(rows(&library).await, 0);
         assert!(!library.projects().await.unwrap()[0].git_snapshots);
         assert_eq!(library.checkpoints(id).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn m654_compares_with_the_chosen_checkpoint_only_and_changes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["commit", "--allow-empty", "-m", "One"]);
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        save(&library, id, "Without Git").await.unwrap();
+        library.set_git_snapshots(id, true).await.unwrap();
+        save(&library, id, "First").await.unwrap();
+        git(&root, &["commit", "--allow-empty", "-m", "Two"]);
+        save(&library, id, "Second").await.unwrap();
+        git(&root, &["commit", "--allow-empty", "-m", "Three"]);
+        let ids: Vec<i64> = library
+            .checkpoints(id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let activity = library.projects().await.unwrap()[0].last_activity_at;
+        // Twice each: looking never moves the baseline.
+        for (checkpoint, ahead) in [(ids[0], 1), (ids[1], 2), (ids[0], 1), (ids[1], 2)] {
+            let since = library.since_checkpoint(id, checkpoint).await.unwrap();
+            assert_eq!(since.ahead, ahead);
+        }
+        assert_eq!(
+            library.projects().await.unwrap()[0].last_activity_at,
+            activity
+        );
+        assert_eq!(rows(&library).await, 2);
+        let none = library.since_checkpoint(id, ids[2]).await.unwrap_err();
+        assert!(none.to_string().contains("No Git state"), "{none}");
+
+        // Another project can't use this checkpoint, and another folder can't be compared with it.
+        let copy = folder(&dir, "copy");
+        let other = library
+            .create_project(new_project(&copy), "")
+            .await
+            .unwrap();
+        assert!(library.since_checkpoint(other, ids[0]).await.is_err());
+        let mut moved = new_project(&copy);
+        moved.allow_duplicate = true;
+        library.update_project(id, moved).await.unwrap();
+        let relinked = library.since_checkpoint(id, ids[0]).await.unwrap_err();
+        assert!(
+            relinked.to_string().contains("folder has changed"),
+            "{relinked}"
+        );
+        let states = states(&library, id).await;
+        assert!(states[0].as_ref().unwrap().moved);
     }
 
     #[tokio::test]

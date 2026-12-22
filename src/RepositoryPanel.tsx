@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { GitBranch, GitCommitHorizontal, RefreshCw } from "lucide-react";
-import { api, type RepositoryReport, toAppError } from "./api";
+import { SinceCheckpoint } from "./SinceCheckpoint";
+import { api, type Checkpoint, type RepositoryReport, toAppError } from "./api";
 
-const views = ["Overview", "Changes", "Commit history"] as const;
+const views = ["Overview", "Since checkpoint", "Changes", "Commit history"] as const;
 
 type Props = {
   projectId: number;
+  checkpoints: Checkpoint[];
   /** The Git state is saved with each checkpoint. */
   remember: boolean;
   onRemember: (on: boolean) => void;
@@ -13,51 +15,54 @@ type Props = {
   onRecap?: (ids: string[]) => void;
 };
 
-/** Mounted per project/root pair. No worktree inspection until the user requests it. */
-export function RepositoryPanel({ projectId, remember, onRemember, onRecap, onChecked }: Props) {
+/** Mounted per project/root pair. Reads Git when the workspace opens and when the window gets focus again. */
+export function RepositoryPanel({ projectId, checkpoints, remember, onRemember, onRecap, onChecked }: Props) {
   const [present, setPresent] = useState(false);
   const [report, setReport] = useState<RepositoryReport>();
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState("");
   const [view, setView] = useState<(typeof views)[number]>("Overview");
   const [selected, setSelected] = useState<string[]>([]);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let live = true;
-    api
-      .repositoryMarker(projectId)
-      .then((found) => {
-        if (live) setPresent(found);
-      })
-      .catch(() => {
-        if (live) setError("Could not check for Git.");
-      });
+    let running = false;
+    async function check() {
+      if (running) return;
+      running = true;
+      try {
+        const found = await api.repositoryMarker(projectId);
+        const next = found ? await api.repositoryReport(projectId) : undefined;
+        if (!live) return;
+        setPresent(found);
+        setError("");
+        // An unchanged report keeps its identity, so an open comparison isn't run again for nothing.
+        setReport((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
+        setSelected((ids) => ids.filter((id) => next?.commits.some((c) => c.id === id)));
+        const at = new Date().toLocaleTimeString();
+        setChecked(at);
+        onChecked(next && `${next.branch ?? "Detached HEAD"} · ${next.total} changed paths · ${next.conflicts} conflicts · checked ${at}`);
+      } catch (e) {
+        if (!live) return;
+        onChecked();
+        setReport(undefined);
+        setError(toAppError(e).message);
+      } finally {
+        running = false;
+      }
+    }
+    void check();
+    // Coming back from an editor or a terminal is when the repository may have changed.
+    window.addEventListener("focus", check);
     return () => {
       live = false;
+      window.removeEventListener("focus", check);
     };
-  }, [projectId]);
-  async function inspect() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const next = await api.repositoryReport(projectId);
-      setPresent(true);
-      setReport(next);
-      setSelected((ids) => ids.filter((id) => next.commits.some((c) => c.id === id)));
-      const at = new Date().toLocaleTimeString();
-      setChecked(at);
-      onChecked(`${next.branch ?? "Detached HEAD"} · ${next.total} changed paths · ${next.conflicts} conflicts · checked ${at}`);
-    } catch (e) {
-      onChecked();
-      setReport(undefined);
-      setError(toAppError(e).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  }, [projectId, attempt]);
+
   // Shown without a repository too while it's remembered, so it can always be turned off.
-  if (!present && !error && !busy && !remember) return null;
+  if (!present && !error && !remember) return null;
   const latest = report?.commits[0];
   return (
     <section className="repository" aria-label="Repository">
@@ -67,17 +72,15 @@ export function RepositoryPanel({ projectId, remember, onRemember, onRecap, onCh
           Repository
         </h2>
         {report && <small>Checked {checked}</small>}
-        <button disabled={busy} onClick={inspect}>
-          <RefreshCw aria-hidden />
-          {busy ? "Checking…" : error ? "Retry" : report ? "Refresh Git" : "Check Git"}
-        </button>
+        {error && (
+          <button onClick={() => setAttempt(attempt + 1)}>
+            <RefreshCw aria-hidden />
+            Retry
+          </button>
+        )}
       </div>
       {error && <p role="alert">{error}</p>}
-      {!report && !error && (
-        <small>
-          Inspect local commits and file changes on demand. Ignored files and submodule contents are excluded.
-        </small>
-      )}
+      {!report && !error && <small>{checked ? "No Git repository in the project folder." : "Checking…"}</small>}
       {report && (
         <>
           <div className="flex" role="group" aria-label="Repository view">
@@ -114,6 +117,9 @@ export function RepositoryPanel({ projectId, remember, onRemember, onRecap, onCh
                   : report.total + " changed paths. A path can have both staged and unstaged edits."}
               </small>
             </>
+          )}
+          {view === "Since checkpoint" && (
+            <SinceCheckpoint projectId={projectId} checkpoints={checkpoints} remember={remember} report={report} />
           )}
           {view === "Changes" && (
             <>
@@ -169,7 +175,7 @@ export function RepositoryPanel({ projectId, remember, onRemember, onRecap, onCh
                 ))}
               </ul>
               {onRecap && (
-                <button disabled={busy || !selected.length} onClick={() => onRecap(selected)}>
+                <button disabled={!selected.length} onClick={() => onRecap(selected)}>
                   Review in Catch me up ({selected.length})
                 </button>
               )}
