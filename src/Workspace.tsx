@@ -1,6 +1,6 @@
 import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
 import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
@@ -54,7 +54,8 @@ type Props = {
   onBack: () => void;
   /** Where a Quick Switch result was found, to show once it has loaded. */
   target?: { kind: string; id: number | null } | null;
-  /** The local model for Catch me up, or nothing while it's off. */
+  /** Where Catch me up runs, and its model, or nothing while it's off. */
+  provider: Provider;
   model: string | null;
   /** Without a checkpoint, the draft starts from the latest values. */
   onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
@@ -261,9 +262,9 @@ export function Workspace(props: Props) {
       )}
 
       {brief && props.model && !project.archived && (loaded ? (
-        <Briefing key={JSON.stringify([project.rootPath, props.model, brief.selected])}
+        <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected])}
           selected={brief.selected} projectId={project.id} checkpoints={checkpoints}
-          model={props.model} onClose={closeBrief} working={working} />
+          provider={props.provider} model={props.model} onClose={closeBrief} working={working} />
       ) : <p role="status">Loading checkpoints…</p>)}
 
       <section className="line" aria-label="Project folder">

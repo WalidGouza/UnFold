@@ -122,6 +122,7 @@ pub struct Library {
     pub(crate) platform: Arc<dyn Platform>,
     /// The local model runtime. Tests point it at a fake one.
     pub(crate) model_url: String,
+    pub(crate) groq_url: String,
     /// Wakes a running recap so it stops.
     pub(crate) stop_recap: tokio::sync::Notify,
 }
@@ -141,6 +142,7 @@ impl Library {
             file: db_file.into(),
             platform: platform.into(),
             model_url: crate::recap::RUNTIME.into(),
+            groq_url: crate::recap::GROQ.into(),
             stop_recap: tokio::sync::Notify::new(),
         };
         library.migrate().await?;
@@ -685,7 +687,7 @@ pub(crate) mod tests {
 
     /// Records each request instead of opening anything.
     #[derive(Clone, Default)]
-    pub(crate) struct FakePlatform(Arc<Mutex<Calls>>);
+    pub(crate) struct FakePlatform(Arc<Mutex<Calls>>, Arc<Mutex<Option<String>>>);
 
     type Calls = Vec<(&'static str, PathBuf)>;
 
@@ -722,6 +724,13 @@ pub(crate) mod tests {
         fn stamp(&self, file: &Path) -> crate::changes::Stamp {
             self.calls_mut().push(("stamp", file.into()));
             crate::platform::read_stamp(file)
+        }
+        fn groq_key(&self) -> io::Result<Option<String>> {
+            Ok(self.1.lock().unwrap().clone())
+        }
+        fn set_groq_key(&self, key: Option<&str>) -> io::Result<()> {
+            *self.1.lock().unwrap() = key.map(Into::into);
+            Ok(())
         }
         fn snapshot(
             &self,

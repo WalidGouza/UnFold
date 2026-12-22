@@ -454,7 +454,8 @@ export function App() {
             project={project}
             recapEntry={recapEntry}
             onSettings={showSettings}
-            model={settings.aiRecap ? settings.aiModel : null}
+            provider={settings.aiProvider}
+            model={!settings.aiRecap ? null : settings.aiProvider === "groq" ? settings.groqModel : settings.aiModel}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
             target={target}
             resuming={resuming}

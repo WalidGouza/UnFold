@@ -101,6 +101,9 @@ export type LastRun = {
 
 export type Lighting = "theme" | "localTime" | "morning" | "day" | "evening" | "night";
 
+/** Where Catch me up runs: Ollama on this computer, or Groq online. */
+export type Provider = "local" | "groq";
+
 export type Settings = {
   theme: "light" | "dark" | "system";
   lighting: Lighting;
@@ -110,6 +113,8 @@ export type Settings = {
   /** Catch me up, off until turned on. */
   aiRecap: boolean;
   aiModel: string;
+  aiProvider: Provider;
+  groqModel: string;
 };
 
 /** One generated sentence and the checkpoints it cites. */
@@ -164,6 +169,8 @@ export const defaultSettings: Settings = {
   layout: "grid",
   aiRecap: false,
   aiModel: "qwen3:4b",
+  aiProvider: "local",
+  groqModel: "openai/gpt-oss-120b",
 };
 
 export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
@@ -290,8 +297,11 @@ export const api = {
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
   /** Reads only and keeps nothing. */
-  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[], mode: RecapMode) =>
-    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds, mode }),
+  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[], mode: RecapMode, provider: Provider) =>
+    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds, mode, provider }),
+  /** The key itself never comes back. An empty key deletes the saved one. */
+  hasGroqKey: () => invoke<boolean>("has_groq_key"),
+  saveGroqKey: (key: string) => invoke<void>("save_groq_key", { key }),
   /** Runs `git log` in the project folder, only when the user asks. */
   gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
   stopRecap: () => invoke<void>("stop_recap"),

@@ -52,6 +52,17 @@ pub enum Layout {
     List,
 }
 
+/// Where Catch me up runs. Only the user switches it: neither ever stands in for the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Provider {
+    /// Ollama on this machine.
+    #[default]
+    Local,
+    /// Online: the chosen notes leave this machine.
+    Groq,
+}
+
 /// A missing field takes its default, so an older backup or a newer setting never breaks loading.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -65,6 +76,8 @@ pub struct Settings {
     pub ai_recap: bool,
     /// A model already downloaded into the local runtime.
     pub ai_model: String,
+    pub ai_provider: Provider,
+    pub groq_model: String,
 }
 
 impl Default for Settings {
@@ -77,6 +90,8 @@ impl Default for Settings {
             layout: Layout::default(),
             ai_recap: false,
             ai_model: "qwen3:4b".into(),
+            ai_provider: Provider::default(),
+            groq_model: "openai/gpt-oss-120b".into(),
         }
     }
 }
@@ -250,8 +265,14 @@ impl Library {
             .fetch_optional(&mut *tx)
             .await?;
         if let Some(settings) = settings {
-            serde_json::from_str::<Settings>(&settings)
+            let mut settings: Settings = serde_json::from_str(&settings)
                 .map_err(|_| invalid("Its settings aren't valid."))?;
+            // Sending notes online needs the user's choice again, like the other consents.
+            settings.ai_provider = Provider::Local;
+            sqlx::query("UPDATE settings SET value = ?")
+                .bind(Json(settings))
+                .execute(&mut *tx)
+                .await?;
         }
         let bodies: Vec<(String, String)> = sqlx::query_as("SELECT name, body FROM templates")
             .fetch_all(&mut *tx)

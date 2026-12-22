@@ -58,6 +58,7 @@ async fn catch_me_up(
     checkpoint_ids: Vec<i64>,
     commit_ids: Vec<String>,
     mode: Option<recap::Mode>,
+    provider: settings::Provider,
 ) -> Result<Vec<Statement>> {
     library
         .briefing(
@@ -65,6 +66,7 @@ async fn catch_me_up(
             checkpoint_ids,
             commit_ids,
             mode.unwrap_or_default(),
+            provider,
         )
         .await
 }
@@ -87,6 +89,16 @@ async fn repository_report(
         .await
         .map_err(|_| error::AppError::Git("Git inspection interrupted.".into()))?
         .map_err(error::AppError::Git)
+}
+
+#[tauri::command]
+fn has_groq_key(library: State<'_, Library>) -> Result<bool> {
+    library.has_groq_key()
+}
+
+#[tauri::command]
+fn save_groq_key(library: State<'_, Library>, key: String) -> Result<()> {
+    library.save_groq_key(&key)
 }
 
 /// Reads the branch and latest commit subjects with `git`, only when the user asks.
@@ -545,6 +557,8 @@ pub fn run() {
             create_project,
             catch_me_up,
             git_history,
+            has_groq_key,
+            save_groq_key,
             repository_marker,
             repository_report,
             stop_recap,

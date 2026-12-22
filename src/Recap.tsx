@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { type Project, type RecapMode, type Checkpoint, type GitHistory, type Statement, api, toAppError } from "./api";
+import { type Project, type Provider, type RecapMode, type Checkpoint, type GitHistory, type Statement, api, toAppError } from "./api";
 import { Sparkles, ArrowRightCircle, X, SlidersHorizontal, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Time } from "./ui";
 
@@ -45,6 +45,7 @@ type Props = {
   projectId: number;
   /** Newest first, as the history shows them. */
   checkpoints: Checkpoint[];
+  provider: Provider;
   model: string;
   onClose: () => void;
 };
@@ -76,10 +77,10 @@ function Note({ checkpoint }: { checkpoint: Checkpoint }) {
 }
 
 /**
- * Shows exactly what goes to the local model before anything is sent. The recap is kept in
+ * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, model, onClose, selected, working }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, onClose, selected, working }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
     const stored = localStorage.getItem(key);
@@ -87,7 +88,9 @@ export function Briefing({ projectId, checkpoints, model, onClose, selected, wor
   });
   const offered = checkpoints.slice(0, 3);
   const panel = useRef<HTMLElement>(null);
-  const [custom, setCustom] = useState(!!selected || !offered.length);
+  const groq = provider === "groq";
+  // Online, the text is open from the start: it leaves this computer.
+  const [custom, setCustom] = useState(groq || !!selected || !offered.length);
   const [older, setOlder] = useState(false);
   const [loading, setLoading] = useState(!!selected?.length);
   const active = useRef(false);
@@ -180,7 +183,7 @@ export function Briefing({ projectId, checkpoints, model, onClose, selected, wor
     setRecap(null);
     setProblem(null);
     try {
-      const statements = await api.catchMeUp(projectId, ids, commitIds, mode);
+      const statements = await api.catchMeUp(projectId, ids, commitIds, mode, provider);
       if (run.current === mine) setRecap(statements);
     } catch (error) {
       const { kind, message } = toAppError(error);
@@ -222,7 +225,9 @@ export function Briefing({ projectId, checkpoints, model, onClose, selected, wor
           <Sparkles aria-hidden />
           Catch me up
         </h2>
-        <small>Local · {model}</small>
+        <small>
+          {groq ? "Online · Groq" : "Local"} · {model}
+        </small>
         <button onClick={onClose} aria-label="Close recap">
           <X />
         </button>
@@ -284,17 +289,22 @@ export function Briefing({ projectId, checkpoints, model, onClose, selected, wor
       </div>
       <div role="status" className={writing ? "writing" : ""}>
         {writing
-          ? "Writing on this computer…"
+          ? groq
+            ? "Groq is writing…"
+            : "Writing on this computer…"
           : !anything && !loading
             ? "Choose a checkpoint or read Git history to get started."
             : ""}
       </div>
+      {groq && <small>Generating a recap sends the selected notes and commit messages to Groq, online.</small>}
       {problem && <p role="alert">{problem}</p>}
       {gitProblem && <p role="alert">{gitProblem}</p>}
       {custom && (
         <div className="brief-sources">
           <fieldset className="checklist" disabled={writing}>
-            <legend>Notes sent to {model} on this computer</legend>
+            <legend>
+              Notes sent to {model} {groq ? "on Groq, online" : "on this computer"}
+            </legend>
             {candidates.map((checkpoint) => (
               <label key={checkpoint.id} className="choice note">
                 <input
@@ -314,7 +324,7 @@ export function Briefing({ projectId, checkpoints, model, onClose, selected, wor
               <button onClick={() => setOlder(true)}>Show older checkpoints</button>
             )}
             <small>
-              Only checked notes and decisions go to the local model. The latest three checkpoints are selected by
+              Only checked notes and decisions go to {groq ? "Groq" : "the local model"}. The latest three checkpoints are selected by
               default.
             </small>
           </fieldset>
