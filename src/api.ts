@@ -20,6 +20,8 @@ export type Project = {
   archived: boolean;
   /** The user agreed to compare chosen files at each checkpoint. */
   trackChanges: boolean;
+  /** The user agreed to read the Git state at each checkpoint. */
+  gitSnapshots: boolean;
   lastActivityAt: number;
   /** Place in the Pinned strip, 1 to 3. */
   pin: number | null;
@@ -35,6 +37,8 @@ export type Checkpoint = {
   /** What was chosen and why. Empty when none was saved. */
   decision: string;
   decisionPinned: boolean;
+  /** The Git state saved with it. `problem` says why it couldn't be read; `head` is empty before the first commit. */
+  git: { problem: string | null; branch: string | null; head: string | null; total: number | null } | null;
 };
 
 export type ProjectForm = {
@@ -201,8 +205,9 @@ export const api = {
     invoke<void>("set_decision_pinned", { checkpointId, pinned }),
   removeProject: (projectId: number) => invoke<void>("remove_project", { projectId }),
   listCheckpoints: (projectId: number) => invoke<Checkpoint[]>("list_checkpoints", { projectId }),
+  /** Gives back why the Git state couldn't be saved with it, if there was a problem. */
   saveCheckpoint: (projectId: number, draft: Draft) =>
-    invoke<void>("save_checkpoint", { projectId, ...draft }),
+    invoke<string | null>("save_checkpoint", { projectId, ...draft }),
   openFolder: (projectId: number) => invoke<void>("open_folder", { projectId }),
   openTerminal: (projectId: number) => invoke<void>("open_terminal", { projectId }),
   /**
@@ -221,6 +226,8 @@ export const api = {
     invoke<void>("approve_command", { projectId, actionId, seen }),
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
   setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
+  /** Turning it off forgets the project's saved Git states. */
+  setGitSnapshots: (projectId: number, on: boolean) => invoke<void>("set_git_snapshots", { projectId, on }),
   setResourceTracked: (projectId: number, resourceId: number, tracked: boolean) =>
     invoke<void>("set_resource_tracked", { projectId, resourceId, tracked }),
   /** Reads the size and date of the tracked files only. Never moves the baseline. */

@@ -29,6 +29,12 @@ const changeText: Record<Change, [string, string]> = {
   noBaseline: ["No baseline", "Save a checkpoint to compare from there."],
 };
 
+function gitText({ problem, branch, head, total }: NonNullable<Checkpoint["git"]>) {
+  if (problem) return `Unavailable. ${problem}`;
+  const changed = total === 1 ? "1 changed path" : `${total} changed paths`;
+  return [branch ?? "Detached HEAD", head?.slice(0, 8) ?? "No commits yet", changed].join(" · ");
+}
+
 type Props = {
   project: Project;
   recapEntry: boolean;
@@ -328,6 +334,8 @@ export function Workspace(props: Props) {
         <RepositoryPanel
           key={JSON.stringify([project.id, project.rootPath])}
           projectId={project.id}
+          remember={project.gitSnapshots}
+          onRemember={(on) => actions.onRememberGit(project, on)}
           onChecked={setWorking}
           onRecap={props.model ? (selected) => setBrief({selected}) : undefined}
         />
@@ -538,6 +546,7 @@ export function Workspace(props: Props) {
               {checkpoint.progress && <p>{checkpoint.progress}</p>}
               <p>Next step · {checkpoint.nextStep || "None"}</p>
               {checkpoint.decision && <p>Decision · {checkpoint.decision}</p>}
+              {checkpoint.git && <p>Git · {gitText(checkpoint.git)}</p>}
               {!project.archived && (
                 <div className="flex">
                   <button onClick={() => wrapUp(checkpoint)}>Reuse as draft</button>

@@ -2,7 +2,12 @@
 
 use std::{fs, io, os::windows::process::CommandExt, path::Path, process, time::UNIX_EPOCH};
 
-use crate::{changes::Stamp, launch::Command, settings::Terminal};
+use crate::{
+    changes::Stamp,
+    launch::Command,
+    repository::{self, Snapshot},
+    settings::Terminal,
+};
 
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -18,6 +23,10 @@ pub trait Platform: Send + Sync {
     fn stamp(&self, file: &Path) -> Stamp;
     /// Runs a read-only `git` command in the folder and returns what it prints.
     fn git(&self, folder: &Path, args: &[&str]) -> io::Result<String>;
+    /// Reads the repository at this exact folder, or says why it can't.
+    fn snapshot(&self, root: &Path) -> Result<Snapshot, String> {
+        repository::snapshot(root)
+    }
 }
 
 pub fn read_stamp(file: &Path) -> Stamp {

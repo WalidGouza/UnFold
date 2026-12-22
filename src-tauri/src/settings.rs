@@ -156,6 +156,7 @@ impl Library {
                 .into_iter()
                 .map(|(column, _)| match (table, column.as_str()) {
                     ("actions", "approved") => format!("'{column}', NULL"),
+                    ("projects", "git_snapshots") => format!("'{column}', 0"),
                     _ => format!("'{column}', {column}"),
                 })
                 .collect();
@@ -223,8 +224,8 @@ impl Library {
                 .map(|(column, default)| match (table, column.as_str()) {
                     ("actions", "approved") => "NULL".into(),
                     ("profiles", "restored") => "1".into(),
-                    // Watching files needs the user's consent on this machine, again.
-                    ("projects", "track_changes") => "0".into(),
+                    // Watching files or Git needs the user's consent on this machine, again.
+                    ("projects", "track_changes" | "git_snapshots") => "0".into(),
                     _ => format!("ifnull(value ->> '$.{column}', {default})"),
                 })
                 .collect();

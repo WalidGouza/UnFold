@@ -1,5 +1,5 @@
 //! Read-only, on-demand Git inspection. No model, subprocess, remote or database access.
-use git2::{Repository, RepositoryOpenFlags, Status, StatusOptions};
+use git2::{Oid, Repository, RepositoryOpenFlags, Status, StatusOptions};
 use serde::Serialize;
 use std::path::Path;
 
@@ -22,15 +22,26 @@ pub struct Revision {
 
 #[derive(Serialize, Debug)]
 pub struct Report {
-    branch: Option<String>,
+    pub branch: Option<String>,
     commits: Vec<Revision>,
-    changes: Vec<Change>,
-    total: usize,
-    staged: usize,
-    unstaged: usize,
-    untracked: usize,
-    conflicts: usize,
-    unreadable: usize,
+    pub changes: Vec<Change>,
+    pub total: usize,
+    pub staged: usize,
+    pub unstaged: usize,
+    pub untracked: usize,
+    pub conflicts: usize,
+    pub unreadable: usize,
+}
+
+/// The repository at one moment, to keep with a checkpoint.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// This worktree's own data, and the repository its worktrees share.
+    pub git_dir: String,
+    pub common_dir: String,
+    /// The full ID, or `None` before the first commit.
+    pub head: Option<String>,
+    pub report: Report,
 }
 
 // A linked worktree uses a regular file. Never discover a parent repository.
@@ -41,6 +52,40 @@ pub fn marker(root: &Path) -> bool {
 }
 
 pub fn inspect(root: &Path) -> Result<Report, String> {
+    read(&open(root)?).map_err(unreadable)
+}
+
+pub fn snapshot(root: &Path) -> Result<Snapshot, String> {
+    observe(&open(root)?, read)
+}
+
+/// Keeps an observation only if the branch and commit are the same before and after it.
+fn observe(
+    repo: &Repository,
+    read: impl FnOnce(&Repository) -> Result<Report, git2::Error>,
+) -> Result<Snapshot, String> {
+    let before = head(repo).map_err(unreadable)?;
+    let report = read(repo).map_err(unreadable)?;
+    if head(repo).map_err(unreadable)? != before {
+        return Err("The branch or commit changed while Git was being read.".into());
+    }
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    Ok(Snapshot {
+        git_dir: text(repo.path()),
+        common_dir: text(repo.commondir()),
+        head: before.1.map(|id| id.to_string()),
+        report,
+    })
+}
+
+fn unreadable(_: git2::Error) -> String {
+    "Git could not read the local history or index. Check the repository and retry.".into()
+}
+
+fn open(root: &Path) -> Result<Repository, String> {
+    if !root.is_dir() {
+        return Err("The project folder can't be reached.".into());
+    }
     if !marker(root) {
         return Err("No Git repository at this project root.".into());
     }
@@ -54,13 +99,12 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
     if workdir.is_none() || workdir != root.canonicalize().ok() {
         return Err("Git points to a different working folder. Check the project link.".into());
     }
-    read(&repo).map_err(|_| {
-        "Git could not read the local history or index. Check the repository and retry.".into()
-    })
+    Ok(repo)
 }
 
-fn read(repo: &Repository) -> Result<Report, git2::Error> {
-    let (branch, head) = match repo.head() {
+/// The branch, or `None` when detached, and the commit, or `None` before the first one.
+fn head(repo: &Repository) -> Result<(Option<String>, Option<Oid>), git2::Error> {
+    Ok(match repo.head() {
         Ok(h) => (
             if h.is_branch() {
                 Some(String::from_utf8_lossy(h.shorthand_bytes()).into_owned())
@@ -82,7 +126,11 @@ fn read(repo: &Repository) -> Result<Report, git2::Error> {
             )
         }
         Err(e) => return Err(e),
-    };
+    })
+}
+
+fn read(repo: &Repository) -> Result<Report, git2::Error> {
+    let (branch, head) = head(repo)?;
     let mut commits = Vec::new();
     if let Some(id) = head {
         let mut walk = repo.revwalk()?;
@@ -151,12 +199,12 @@ fn read(repo: &Repository) -> Result<Report, git2::Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{fs, process::Command};
     use tempfile::tempdir;
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
             .current_dir(dir)
             .args([
@@ -219,6 +267,28 @@ mod tests {
     }
 
     #[test]
+    fn g02_a_commit_or_branch_switch_during_the_read_discards_it() {
+        let d = tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-b", "main"]);
+        git(p, &["commit", "--allow-empty", "-m", "One"]);
+        let repo = super::open(p).unwrap();
+        for command in [
+            &["commit", "--allow-empty", "-m", "Two"][..],
+            // Same commit, another branch.
+            &["switch", "-c", "other"],
+        ] {
+            let late = observe(&repo, |repo| {
+                let report = read(repo);
+                git(p, command);
+                report
+            });
+            assert!(late.unwrap_err().contains("changed while"));
+        }
+        assert_eq!(snapshot(p).unwrap().report.branch.as_deref(), Some("other"));
+    }
+
+    #[test]
     fn linked_detached_worktree_and_limits() {
         let d = tempdir().unwrap();
         let p = d.path();
@@ -237,5 +307,10 @@ mod tests {
         assert_eq!(r.commits.len(), 10);
         assert_eq!(r.commits[0].subject, "Step 10");
         assert_eq!((r.untracked, r.changes.len()), (205, 200));
+        // Two worktrees of one repository: told apart, and known to share it.
+        let (main, linked) = (snapshot(p).unwrap(), snapshot(&w).unwrap());
+        assert_eq!(main.common_dir, linked.common_dir);
+        assert_ne!(main.git_dir, linked.git_dir);
+        assert_eq!(main.head, linked.head);
     }
 }

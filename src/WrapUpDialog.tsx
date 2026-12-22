@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { type Draft, type Project, api } from "./api";
 import { FormDialog } from "./Dialog";
 import { Field, StatusField } from "./ui";
@@ -9,11 +9,13 @@ type Props = {
   /** The project already has a pinned decision, which a new one can replace. */
   hasPinned: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  /** With the reason when the Git state couldn't be saved too. */
+  onSaved: (gitProblem: string | null) => void;
 };
 
 export function WrapUpDialog({ project, initial, hasPinned, onClose, onSaved }: Props) {
   const [draft, setDraft] = useState(initial);
+  const gitProblem = useRef<string | null>(null);
   const change = (part: Partial<Draft>) => setDraft({ ...draft, ...part });
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some((key) => draft[key] !== initial[key]);
   const hasDecision = Boolean(draft.decision.trim());
@@ -24,8 +26,10 @@ export function WrapUpDialog({ project, initial, hasPinned, onClose, onSaved }: 
       dirty={dirty}
       complete={Boolean(draft.progress.trim() || draft.nextStep.trim() || hasDecision)}
       submitLabel="Save checkpoint"
-      onSave={() => api.saveCheckpoint(project.id, { ...draft, pin: hasDecision ? draft.pin : "no" })}
-      onSaved={onSaved}
+      onSave={async () => {
+        gitProblem.current = await api.saveCheckpoint(project.id, { ...draft, pin: hasDecision ? draft.pin : "no" });
+      }}
+      onSaved={() => onSaved(gitProblem.current)}
       onClose={onClose}
     >
       <Field label="Where I left off">
@@ -63,7 +67,10 @@ export function WrapUpDialog({ project, initial, hasPinned, onClose, onSaved }: 
         </label>
       )}
       <StatusField value={draft.status} onChange={(status) => change({ status })} />
-      <small>Your applications will stay open.</small>
+      <small>
+        Your applications will stay open.
+        {project.gitSnapshots && " The Git branch, commit and changed file names are saved too."}
+      </small>
     </FormDialog>
   );
 }

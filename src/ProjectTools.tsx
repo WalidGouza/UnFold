@@ -13,6 +13,7 @@ export type ProjectActions = {
   onPin: (project: Project) => void;
   /** Turns change tracking on or off. Off forgets every baseline. */
   onTrack: (project: Project, on: boolean) => void;
+  onRememberGit: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;
   onSaveTemplate: (project: Project) => void;

@@ -60,7 +60,12 @@ async fn catch_me_up(
     mode: Option<recap::Mode>,
 ) -> Result<Vec<Statement>> {
     library
-        .briefing(project_id, checkpoint_ids, commit_ids, mode.unwrap_or_default())
+        .briefing(
+            project_id,
+            checkpoint_ids,
+            commit_ids,
+            mode.unwrap_or_default(),
+        )
         .await
 }
 
@@ -68,14 +73,19 @@ async fn catch_me_up(
 async fn repository_marker(library: State<'_, Library>, project_id: i64) -> Result<bool> {
     let root = library.active_root(project_id).await?;
     tauri::async_runtime::spawn_blocking(move || repository::marker(Path::new(&root)))
-        .await.map_err(|_| error::AppError::Git("Could not check the project folder.".into()))
+        .await
+        .map_err(|_| error::AppError::Git("Could not check the project folder.".into()))
 }
 
 #[tauri::command]
-async fn repository_report(library: State<'_, Library>, project_id: i64) -> Result<repository::Report> {
+async fn repository_report(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<repository::Report> {
     let root = library.active_root(project_id).await?;
     tauri::async_runtime::spawn_blocking(move || repository::inspect(Path::new(&root)))
-        .await.map_err(|_| error::AppError::Git("Git inspection interrupted.".into()))?
+        .await
+        .map_err(|_| error::AppError::Git("Git inspection interrupted.".into()))?
         .map_err(error::AppError::Git)
 }
 
@@ -184,7 +194,7 @@ async fn save_checkpoint(
     status: Status,
     decision: String,
     pin: Pin,
-) -> Result<()> {
+) -> Result<Option<String>> {
     library
         .save_checkpoint(project_id, &progress, &next_step, status, &decision, pin)
         .await
@@ -193,6 +203,11 @@ async fn save_checkpoint(
 #[tauri::command]
 async fn set_tracking(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
     library.set_tracking(project_id, on).await
+}
+
+#[tauri::command]
+async fn set_git_snapshots(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
+    library.set_git_snapshots(project_id, on).await
 }
 
 #[tauri::command]
@@ -533,6 +548,7 @@ pub fn run() {
             set_favorite,
             set_pins,
             set_tracking,
+            set_git_snapshots,
             set_resource_tracked,
             check_changes,
             set_decision_pinned,

@@ -4,8 +4,17 @@ import { api, type RepositoryReport, toAppError } from "./api";
 
 const views = ["Overview", "Changes", "Commit history"] as const;
 
+type Props = {
+  projectId: number;
+  /** The Git state is saved with each checkpoint. */
+  remember: boolean;
+  onRemember: (on: boolean) => void;
+  onChecked: (text?: string) => void;
+  onRecap?: (ids: string[]) => void;
+};
+
 /** Mounted per project/root pair. No worktree inspection until the user requests it. */
-export function RepositoryPanel({ projectId, onRecap, onChecked }: { onChecked: (text?:string)=>void; projectId: number; onRecap?: (ids: string[]) => void }) {
+export function RepositoryPanel({ projectId, remember, onRemember, onRecap, onChecked }: Props) {
   const [present, setPresent] = useState(false);
   const [report, setReport] = useState<RepositoryReport>();
   const [error, setError] = useState("");
@@ -47,7 +56,8 @@ export function RepositoryPanel({ projectId, onRecap, onChecked }: { onChecked: 
       setBusy(false);
     }
   }
-  if (!present && !error && !busy) return null;
+  // Shown without a repository too while it's remembered, so it can always be turned off.
+  if (!present && !error && !busy && !remember) return null;
   const latest = report?.commits[0];
   return (
     <section className="repository" aria-label="Repository">
@@ -167,6 +177,17 @@ export function RepositoryPanel({ projectId, onRecap, onChecked }: { onChecked: 
           )}
         </>
       )}
+      <label className="choice">
+        <input type="checkbox" checked={remember} onChange={(e) => onRemember(e.target.checked)} />
+        <span>
+          Remember Git state at checkpoints
+          <small>
+            {remember
+              ? "Turning this off deletes the Git states already saved for this project."
+              : "Reads this repository each time you save a checkpoint, and keeps the branch, commit and changed file names. Never their contents."}
+          </small>
+        </span>
+      </label>
     </section>
   );
 }

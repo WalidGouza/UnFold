@@ -302,6 +302,12 @@ export function App() {
         on ? "Change tracking on. Pick the files to compare." : "Change tracking off",
         id,
       ),
+    onRememberGit: ({ id }, on) =>
+      saveThenReload(
+        () => api.setGitSnapshots(id, on),
+        on ? "Git state is saved from the next checkpoint" : "Saved Git states deleted",
+        id,
+      ),
     onPin: (project) => {
       const ids = pinned.map(({ id }) => id);
       if (project.pin) saveThenReload(() => api.setPins(ids.filter((id) => id !== project.id)), "Unpinned");
@@ -585,7 +591,9 @@ export function App() {
           initial={dialog.initial}
           hasPinned={dialog.hasPinned}
           onClose={() => setDialog(null)}
-          onSaved={() => closeDialogAnd(reload, "Checkpoint saved")}
+          onSaved={(gitProblem) =>
+            closeDialogAnd(reload, gitProblem ? `Checkpoint saved, without its Git state. ${gitProblem}` : "Checkpoint saved")
+          }
         />
       )}
     </>

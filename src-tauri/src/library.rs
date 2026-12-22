@@ -4,6 +4,7 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{self, Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -11,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::{
     FromRow, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteQueryResult},
+    types::Json,
 };
 
 use crate::{
-    changes::save_baselines,
+    changes::{GitState, save_baselines, save_snapshot},
     error::{AppError, Result},
     platform::Platform,
     settings::Terminal,
@@ -64,6 +66,8 @@ pub struct Project {
     pub archived: bool,
     /// The user agreed to compare the size and date of chosen files at each checkpoint.
     pub track_changes: bool,
+    /// The user agreed to read the Git state at each checkpoint.
+    pub git_snapshots: bool,
     pub last_activity_at: i64,
     /// Place in the Pinned strip, 1 to 3. Archiving removes it.
     pub pin: Option<i64>,
@@ -80,6 +84,8 @@ pub struct Checkpoint {
     pub created_at: i64,
     pub decision: String,
     pub decision_pinned: bool,
+    /// The Git state saved with it, if the user had turned that on.
+    pub git: Option<Json<GitState>>,
 }
 
 /// What saving a checkpoint does with its decision.
@@ -112,7 +118,8 @@ pub struct ProjectForm {
 pub struct Library {
     pub(crate) db: SqlitePool,
     file: PathBuf,
-    pub(crate) platform: Box<dyn Platform>,
+    /// Shared, so a slow read can run on another thread.
+    pub(crate) platform: Arc<dyn Platform>,
     /// The local model runtime. Tests point it at a fake one.
     pub(crate) model_url: String,
     /// Wakes a running recap so it stops.
@@ -132,7 +139,7 @@ impl Library {
         let library = Self {
             db,
             file: db_file.into(),
-            platform,
+            platform: platform.into(),
             model_url: crate::recap::RUNTIME.into(),
             stop_recap: tokio::sync::Notify::new(),
         };
@@ -273,7 +280,7 @@ impl Library {
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
         Ok(sqlx::query_as(
-            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes,
+            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes, p.git_snapshots,
                     p.last_activity_at, p.pin, p.category_id, c.name AS category_name, c.color AS category_color,
                     k.progress, k.next_step
              FROM projects p
@@ -418,7 +425,11 @@ impl Library {
 
     pub async fn checkpoints(&self, project_id: i64) -> Result<Vec<Checkpoint>> {
         Ok(sqlx::query_as(
-            "SELECT id, progress, next_step, created_at, decision, decision_pinned FROM checkpoints
+            "SELECT id, progress, next_step, created_at, decision, decision_pinned,
+                    iif(g.checkpoint_id IS NULL, NULL, json_object(
+                        'problem', g.problem, 'branch', g.branch, 'head', g.head, 'total', g.total
+                    )) AS git
+             FROM checkpoints LEFT JOIN git_snapshots g ON g.checkpoint_id = id
              WHERE project_id = ? ORDER BY id DESC",
         )
         .bind(project_id)
@@ -426,6 +437,7 @@ impl Library {
         .await?)
     }
 
+    /// Gives back why the Git state couldn't be saved with it, if the user asked for that.
     pub async fn save_checkpoint(
         &self,
         project_id: i64,
@@ -434,7 +446,7 @@ impl Library {
         status: Status,
         decision: &str,
         pin: Pin,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let progress = progress.trim();
         let next_step = one_line(next_step)?;
         let decision = decision.trim();
@@ -449,6 +461,7 @@ impl Library {
         let root = self.active_root(project_id).await?;
         // Read before the transaction takes the only connection. A file that can't be read doesn't stop the save.
         let stamps = self.stamps(project_id, &root).await?;
+        let snapshot = self.snapshot(project_id, &root).await?;
         let now = now_ms();
         let mut tx = self.db.begin().await?;
         sqlx::query("UPDATE projects SET status = ?, last_activity_at = ? WHERE id = ?")
@@ -466,8 +479,13 @@ impl Library {
         let texts = [progress, next_step, decision];
         let id = insert_checkpoint(&mut tx, project_id, texts, pin != Pin::No, now).await?;
         save_baselines(&mut tx, id, stamps).await?;
+        let mut problem = None;
+        if let Some(snapshot) = snapshot {
+            save_snapshot(&mut tx, id, &root, &snapshot).await?;
+            problem = snapshot.err();
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(problem)
     }
 
     pub async fn open_folder(&self, project_id: i64) -> Result<()> {
@@ -660,7 +678,7 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) mod tests {
     use super::*;
     use crate::launch::Command;
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Mutex, MutexGuard};
     use tempfile::TempDir;
 
     /// Records each request instead of opening anything.
@@ -702,6 +720,13 @@ pub(crate) mod tests {
         fn stamp(&self, file: &Path) -> crate::changes::Stamp {
             self.calls_mut().push(("stamp", file.into()));
             crate::platform::read_stamp(file)
+        }
+        fn snapshot(
+            &self,
+            root: &Path,
+        ) -> std::result::Result<crate::repository::Snapshot, String> {
+            self.calls_mut().push(("snapshot", root.into()));
+            crate::repository::snapshot(root)
         }
         fn git(&self, folder: &Path, args: &[&str]) -> io::Result<String> {
             self.calls_mut().push(("git", folder.into()));
@@ -1147,7 +1172,8 @@ pub(crate) mod tests {
             library.update_project(id, new_project(&root)).await,
             library
                 .save_checkpoint(id, "Late", "", Status::Active, "", Pin::No)
-                .await,
+                .await
+                .map(drop),
         ] {
             assert!(matches!(blocked, Err(AppError::Archived)));
         }

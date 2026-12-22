@@ -1,16 +1,33 @@
 //! Changes since the last checkpoint: the size and date of files the user chose, compared on request.
 //! Only those exact files are read, and only their metadata. Nothing runs in the background.
+//! Also the Git state saved with a checkpoint, once the user turned that on.
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use serde::Serialize;
-use sqlx::SqliteConnection;
+use serde::{Deserialize, Serialize};
+use sqlx::{SqliteConnection, types::Json};
 
 use crate::{
     error::{AppError, Result},
     launch::locate,
-    library::Library,
+    library::{Library, now_ms},
+    repository::Snapshot,
 };
+
+/// How long saving a checkpoint waits for Git.
+const GIT_WAIT: Duration = Duration::from_secs(5);
+
+/// The Git state shown with a checkpoint. A `problem` says why there is none.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct GitState {
+    pub problem: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub total: Option<i64>,
+}
 
 /// What reading one file's metadata found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +80,47 @@ impl Library {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Turning it off forgets every Git state saved for the project. The checkpoints stay.
+    pub async fn set_git_snapshots(&self, project_id: i64, on: bool) -> Result<()> {
+        self.active_root(project_id).await?;
+        let mut tx = self.db.begin().await?;
+        sqlx::query("UPDATE projects SET git_snapshots = ? WHERE id = ?")
+            .bind(on)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        if !on {
+            sqlx::query(
+                "DELETE FROM git_snapshots WHERE checkpoint_id IN (SELECT id FROM checkpoints WHERE project_id = ?)",
+            )
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Reads Git before a checkpoint is saved, or nothing without consent. A failure is kept as
+    /// its reason, so the note still saves.
+    pub(crate) async fn snapshot(
+        &self,
+        project_id: i64,
+        root: &str,
+    ) -> Result<Option<std::result::Result<Snapshot, String>>> {
+        let on: bool = sqlx::query_scalar("SELECT git_snapshots FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(&self.db)
+            .await?;
+        if !on {
+            return Ok(None);
+        }
+        let (platform, root) = (self.platform.clone(), PathBuf::from(root));
+        Ok(Some(
+            bounded(GIT_WAIT, move || platform.snapshot(&root)).await,
+        ))
     }
 
     /// Only files can be tracked. Untracking one forgets its baselines.
@@ -176,6 +234,58 @@ impl Library {
     }
 }
 
+/// Runs blocking work on another thread and stops waiting after `limit`.
+// The thread can't be interrupted: late work finishes on its own, and its result is dropped.
+async fn bounded<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
+) -> std::result::Result<T, String> {
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Reading Git was interrupted.".into()),
+        Err(_) => Err("Git took too long to read.".into()),
+    }
+}
+
+/// Checks consent and the folder again: either may have changed while Git was being read,
+/// and then nothing is kept.
+pub(crate) async fn save_snapshot(
+    db: &mut SqliteConnection,
+    checkpoint_id: i64,
+    root: &str,
+    snapshot: &std::result::Result<Snapshot, String>,
+) -> Result<()> {
+    let found = snapshot.as_ref().ok();
+    let report = found.map(|s| &s.report);
+    let count = |n: usize| n as i64;
+    sqlx::query(
+        "INSERT INTO git_snapshots (checkpoint_id, root_path, observed_at, problem, git_dir, common_dir,
+                                    branch, head, staged, unstaged, untracked, conflicts, unreadable,
+                                    total, changes)
+         SELECT k.id, p.root_path, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         FROM checkpoints k JOIN projects p ON p.id = k.project_id
+         WHERE k.id = ? AND p.git_snapshots AND p.root_path = ?",
+    )
+    .bind(now_ms())
+    .bind(snapshot.as_ref().err())
+    .bind(found.map(|s| &s.git_dir))
+    .bind(found.map(|s| &s.common_dir))
+    .bind(report.and_then(|r| r.branch.as_ref()))
+    .bind(found.and_then(|s| s.head.as_ref()))
+    .bind(report.map(|r| count(r.staged)))
+    .bind(report.map(|r| count(r.unstaged)))
+    .bind(report.map(|r| count(r.untracked)))
+    .bind(report.map(|r| count(r.conflicts)))
+    .bind(report.map(|r| count(r.unreadable)))
+    .bind(report.map(|r| count(r.total)))
+    .bind(report.map(|r| Json(&r.changes)))
+    .bind(checkpoint_id)
+    .bind(root)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn save_baselines(
     db: &mut SqliteConnection,
     checkpoint_id: i64,
@@ -204,7 +314,6 @@ pub(crate) async fn save_baselines(
 mod tests {
     use std::fs;
 
-    use sqlx::types::Json;
     use tempfile::TempDir;
 
     use super::*;
@@ -214,6 +323,7 @@ mod tests {
             Pin, Status,
             tests::{FakePlatform, folder, new_project, open},
         },
+        repository::tests::git,
     };
 
     fn file(name: &str, target: &Path) -> Item {
@@ -384,5 +494,220 @@ mod tests {
             library.set_resource_tracked(id, folder_id, true).await,
             Err(AppError::Invalid(_))
         ));
+    }
+
+    async fn save(library: &Library, id: i64, note: &str) -> Result<Option<String>> {
+        library
+            .save_checkpoint(id, note, "", Status::Active, "", Pin::No)
+            .await
+    }
+
+    /// The Git state of each checkpoint, newest first.
+    async fn states(library: &Library, id: i64) -> Vec<Option<GitState>> {
+        let checkpoints = library.checkpoints(id).await.unwrap();
+        checkpoints
+            .into_iter()
+            .map(|c| c.git.map(|g| g.0))
+            .collect()
+    }
+
+    async fn rows(library: &Library) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM git_snapshots")
+            .fetch_one(&library.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn g01_git_is_read_only_with_consent_and_each_checkpoint_keeps_its_own_state() {
+        let dir = TempDir::new().unwrap();
+        let platform = FakePlatform::default();
+        let library = open(&dir, &platform).await;
+        let root = folder(&dir, "Dépôt");
+        git(&root, &["init", "-b", "main"]);
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        assert_eq!(save(&library, id, "Off").await.unwrap(), None);
+        assert!(platform.calls().is_empty());
+        assert!(states(&library, id).await[0].is_none());
+
+        library.set_git_snapshots(id, true).await.unwrap();
+        fs::write(root.join("Résumé.txt"), "secret body").unwrap();
+        assert_eq!(save(&library, id, "Empty repository").await.unwrap(), None);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "Private subject"]);
+        assert_eq!(save(&library, id, "Committed").await.unwrap(), None);
+        git(&root, &["switch", "--detach"]);
+        save(&library, id, "Detached").await.unwrap();
+
+        let states = states(&library, id).await;
+        let [detached, committed, unborn, off] = states.as_slice() else {
+            panic!("{states:?}")
+        };
+        let (detached, committed) = (detached.as_ref().unwrap(), committed.as_ref().unwrap());
+        let unborn = unborn.as_ref().unwrap();
+        assert_eq!(
+            (unborn.branch.as_deref(), &unborn.head),
+            (Some("main"), &None)
+        );
+        assert_eq!((unborn.total, committed.total), (Some(1), Some(0)));
+        assert_eq!(committed.head.as_ref().unwrap().len(), 40);
+        assert_eq!((&detached.branch, &detached.head), (&None, &committed.head));
+        assert!(off.is_none());
+        assert_eq!(platform.calls().len(), 3);
+
+        // Paths and flags are kept; commit messages and file contents are not.
+        let kept: String = sqlx::query_scalar(
+            "SELECT group_concat(concat_ws('|', root_path, git_dir, common_dir, branch, head, changes))
+             FROM git_snapshots",
+        )
+        .fetch_one(&library.db)
+        .await
+        .unwrap();
+        assert!(kept.contains("Résumé.txt") && kept.contains("\"untracked\":true"));
+        assert!(!kept.contains("Private subject") && !kept.contains("secret body"));
+
+        // Turning it off forgets the states and keeps the checkpoints.
+        library.set_git_snapshots(id, false).await.unwrap();
+        assert_eq!(rows(&library).await, 0);
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn g02_an_unreadable_repository_never_loses_the_note() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        library.set_git_snapshots(id, true).await.unwrap();
+        let none = save(&library, id, "No repository").await.unwrap().unwrap();
+        assert!(none.contains("No Git repository"), "{none}");
+        fs::remove_dir(&root).unwrap();
+        let away = save(&library, id, "Drive away").await.unwrap().unwrap();
+        assert!(away.contains("can't be reached"), "{away}");
+        let states = states(&library, id).await;
+        assert_eq!(states[0].as_ref().unwrap().problem, Some(away));
+        assert_eq!(states[1].as_ref().unwrap().problem, Some(none));
+
+        // A slow read is given up on.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let slow = bounded(Duration::from_millis(20), move || {
+            let _ = held.recv();
+            Ok(())
+        });
+        assert!(slow.await.unwrap_err().contains("too long"));
+        drop(release);
+    }
+
+    #[tokio::test]
+    async fn g03_a_failed_save_leaves_nothing_and_a_retry_saves_once() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        git(&root, &["init", "-b", "main"]);
+        let id = library
+            .create_project(new_project(&root), "Old step")
+            .await
+            .unwrap();
+        library.set_git_snapshots(id, true).await.unwrap();
+        let before = library.projects().await.unwrap()[0].last_activity_at;
+        // The last write of the save fails.
+        sqlx::query(
+            "CREATE TRIGGER full BEFORE INSERT ON git_snapshots BEGIN SELECT raise(ABORT, 'disk full'); END",
+        )
+        .execute(&library.db)
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let failed = save(&library, id, "Note").await;
+        assert!(matches!(failed, Err(AppError::Storage(_))));
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 1);
+        assert_eq!(
+            library.projects().await.unwrap()[0].last_activity_at,
+            before
+        );
+
+        sqlx::query("DROP TRIGGER full")
+            .execute(&library.db)
+            .await
+            .unwrap();
+        save(&library, id, "Note").await.unwrap();
+        let checkpoints = library.checkpoints(id).await.unwrap();
+        assert_eq!((checkpoints.len(), rows(&library).await), (2, 1));
+        assert_eq!(checkpoints[0].next_step, "");
+    }
+
+    #[tokio::test]
+    async fn a_late_git_state_is_dropped_and_a_restore_carries_none_over() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        git(&root, &["init", "-b", "main"]);
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        save(&library, id, "Note").await.unwrap();
+        let checkpoint = library.checkpoints(id).await.unwrap()[0].id;
+        let read = crate::repository::snapshot(&root);
+        let path = library.active_root(id).await.unwrap();
+
+        // Consent was withdrawn, or the project relinked, while Git was being read.
+        for (on, root) in [(false, path.as_str()), (true, "D:\\Elsewhere")] {
+            library.set_git_snapshots(id, on).await.unwrap();
+            let mut db = library.db.acquire().await.unwrap();
+            save_snapshot(&mut db, checkpoint, root, &read)
+                .await
+                .unwrap();
+            drop(db);
+            assert_eq!(rows(&library).await, 0);
+        }
+
+        save(&library, id, "With Git").await.unwrap();
+        assert_eq!(rows(&library).await, 1);
+        let file = dir.path().join("backup.json");
+        library.export_backup(&file).await.unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"git_snapshots\": 0") && !text.contains("common_dir"));
+        // Consent written into a backup by hand doesn't count either.
+        fs::write(
+            &file,
+            text.replace("\"git_snapshots\": 0", "\"git_snapshots\": 1"),
+        )
+        .unwrap();
+        library.restore_backup(&file, true).await.unwrap();
+        assert_eq!(rows(&library).await, 0);
+        assert!(!library.projects().await.unwrap()[0].git_snapshots);
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_existing_database_upgrades_with_git_snapshots_off() {
+        let dir = TempDir::new().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("test.db"))
+            .create_if_missing(true);
+        let old = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        sqlx::migrate!().run_to(9, &old).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO projects (id, name, root_path, status, created_at, last_activity_at, track_changes)
+             VALUES (8, 'Essay', 'D:\\Essay', 'paused', 1, 2, 1);
+             INSERT INTO checkpoints (project_id, progress, next_step, created_at) VALUES (8, 'Outline', 'Draft', 2);",
+        )
+        .execute(&old)
+        .await
+        .unwrap();
+        old.close().await;
+
+        let library = open(&dir, &FakePlatform::default()).await;
+        let project = library.projects().await.unwrap().remove(0);
+        assert!(project.track_changes && !project.git_snapshots);
+        assert_eq!(project.next_step.as_deref(), Some("Draft"));
+        assert!(states(&library, 8).await[0].is_none());
     }
 }

@@ -40,6 +40,7 @@ const storefront: Project = {
   favorite: false,
   archived: false,
   trackChanges: false,
+  gitSnapshots: false,
   lastActivityAt: Date.now(),
   pin: null,
   progress: "Registration works",
@@ -52,6 +53,7 @@ const checkpoint: Checkpoint = {
   createdAt: 0,
   decision: "",
   decisionPinned: false,
+  git: null,
 };
 
 let setup: Setup;
@@ -1303,6 +1305,37 @@ test("M6.5: inspect on demand, retry and select subjects without passing paths t
   expect(calls("catch_me_up")).toHaveLength(0);
   await userEvent.click(dialog.getByText("Generate recap"));
   expect(calls("catch_me_up")).toEqual([["catch_me_up", { projectId: 1, mode: "quick", checkpointIds: [1], commitIds: ["f123456"] }]]);
+});
+
+test("M6.5.3: remembering Git needs consent, and a problem shows without losing the note", async () => {
+  commands.repository_marker = () => true;
+  const { unmount } = render(<App />);
+  await openWorkspace();
+  const remember = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^Remember Git state/ });
+  expect(remember.checked).toBe(false);
+  await userEvent.click(remember);
+  await waitFor(() => expect(calls("set_git_snapshots")).toEqual([["set_git_snapshots", { projectId: 1, on: true }]]));
+  unmount();
+
+  // Its drive is away, so no repository is found: the switch stays reachable.
+  commands.repository_marker = () => false;
+  commands.list_projects = () => [{ ...storefront, gitSnapshots: true }];
+  commands.list_checkpoints = () => [
+    { ...checkpoint, id: 2, git: { problem: "The project folder can't be reached.", branch: null, head: null, total: null } },
+    { ...checkpoint, git: { problem: null, branch: "main", head: "a81fff6b".padEnd(40, "0"), total: 1 } },
+  ];
+  commands.save_checkpoint = () => "The project folder can't be reached.";
+  render(<App />);
+  await openWorkspace();
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^Remember Git state/ }).checked).toBe(true);
+  await screen.findByText("Git · main · a81fff6b · 1 changed path");
+  screen.getByText("Git · Unavailable. The project folder can't be reached.");
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Wrap up" }));
+  dialog.getByText(/changed file names are saved too/);
+  await userEvent.click(dialog.getByRole("button", { name: "Save checkpoint" }));
+  await screen.findByText("Checkpoint saved, without its Git state. The project folder can't be reached.");
+  expect(calls("repository_report")).toEqual([]);
 });
 
 test("M6.5b: Library opens an inline briefing and only Generate calls the model", async () => {
