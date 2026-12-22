@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,7 +16,7 @@ const { invoke, appWindow } = vi.hoisted(() => ({
   invoke: vi.fn(),
   appWindow: { onCloseRequested: vi.fn(), destroy: vi.fn() },
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => appWindow,
 }));
@@ -1288,6 +1289,52 @@ test("Groq is a choice: its key is saved but never shown, and Catch me up says t
   await userEvent.click(dialog.getByRole("button", { name: "Generate recap" }));
   await dialog.findByText("Database connected.");
   expect(calls("catch_me_up")[0][1]).toMatchObject({ provider: "groq" });
+});
+
+test("F01: the folder is listed only after consent, with counts, reasons and a partial warning", async () => {
+  const entry = (path: string, included: boolean, reason: string) => ({
+    path, kind: "file", size: 2048, modified: 0, included, reason,
+  });
+  let answer: (value: unknown) => void = () => {};
+  commands.list_folder = () => new Promise((resolve) => (answer = resolve));
+  render(<App />);
+  await openWorkspace();
+  const trigger = screen.getByRole("button", { name: "Understand this project" });
+  await userEvent.click(trigger);
+  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  panel.getByText("D:\\Projects\\Storefront");
+  await userEvent.click(panel.getByRole("button", { name: "Not now" }));
+  expect(document.activeElement).toBe(trigger);
+  expect([...calls("list_folder"), ...calls("stop_listing")]).toEqual([]);
+
+  // A stopped listing shows nothing, even if its answer comes late.
+  await userEvent.click(trigger);
+  const again = within(screen.getByRole("region", { name: "Understand this project" }));
+  await userEvent.type(again.getByLabelText(/Only this folder/), "docs");
+  await userEvent.click(again.getByRole("button", { name: "List the folder" }));
+  const sent = calls("list_folder")[0][1];
+  expect(sent).toMatchObject({ projectId: 1, root: "D:\\Projects\\Storefront", scope: "docs" });
+  act(() => sent.progress.onmessage(1200));
+  again.getByText(/^Listing… 1.?200 entries/);
+  await userEvent.click(again.getByRole("button", { name: "Stop" }));
+  expect(calls("stop_listing")).toHaveLength(1);
+  await act(async () => answer({ entries: [entry("late.md", true, "")], partial: [] }));
+  expect(again.queryByText("late.md")).toBeNull();
+
+  await userEvent.click(again.getByRole("button", { name: "List the folder" }));
+  await act(async () =>
+    answer({
+      entries: [entry("docs/plan.md", true, "No rule excludes it"), entry("docs/.env", false, "May hold secrets")],
+      partial: ["It stopped at 2 entries."],
+    }),
+  );
+  again.getByText("docs/plan.md");
+  expect(again.getByRole("alert").textContent).toMatch(/partial.*stopped at 2 entries/);
+  expect(again.queryByText(/Everything/)).toBeNull();
+  expect(again.queryByText("docs/.env")).toBeNull();
+  await userEvent.click(again.getByRole("button", { name: /Skipped · 1/ }));
+  again.getByText("docs/.env");
+  again.getByText(/May hold secrets/);
 });
 
 test("M6.5: no repository panel or status scan for an ordinary project", async () => {

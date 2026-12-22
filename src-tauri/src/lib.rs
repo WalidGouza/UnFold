@@ -1,5 +1,6 @@
 mod changes;
 mod error;
+mod inventory;
 mod launch;
 mod library;
 mod platform;
@@ -12,15 +13,17 @@ mod templates;
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use error::Result;
+use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use recap::{GitHistory, Statement};
 use settings::{BackupSummary, Settings};
 use std::collections::HashMap;
-use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
+use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
 use templates::{Choice, DraftItem, Template, TemplatePreview};
 
@@ -99,6 +102,32 @@ fn has_groq_key(library: State<'_, Library>) -> Result<bool> {
 #[tauri::command]
 fn save_groq_key(library: State<'_, Library>, key: String) -> Result<()> {
     library.save_groq_key(&key)
+}
+
+/// Names, sizes and dates in the project folder, once the user agreed. Kept only by the window.
+#[tauri::command]
+async fn list_folder(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    scope: String,
+    progress: Channel<usize>,
+) -> Result<Inventory> {
+    let mut last = Instant::now();
+    library
+        .inventory(project_id, &root, scope, move |count| {
+            if last.elapsed() > Duration::from_millis(100) {
+                last = Instant::now();
+                // A closed window has nobody left to tell.
+                let _ = progress.send(count);
+            }
+        })
+        .await
+}
+
+#[tauri::command]
+fn stop_listing(library: State<'_, Library>) {
+    library.stop_inventory();
 }
 
 /// Reads the branch and latest commit subjects with `git`, only when the user asks.
@@ -557,6 +586,8 @@ pub fn run() {
             create_project,
             catch_me_up,
             git_history,
+            list_folder,
+            stop_listing,
             has_groq_key,
             save_groq_key,
             repository_marker,

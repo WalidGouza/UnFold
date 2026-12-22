@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{self, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -125,6 +125,8 @@ pub struct Library {
     pub(crate) groq_url: String,
     /// Wakes a running recap so it stops.
     pub(crate) stop_recap: tokio::sync::Notify,
+    /// Set to stop the running folder listing. Each listing has its own.
+    pub(crate) stop_inventory: Mutex<Arc<AtomicBool>>,
 }
 
 impl Library {
@@ -144,6 +146,7 @@ impl Library {
             model_url: crate::recap::RUNTIME.into(),
             groq_url: crate::recap::GROQ.into(),
             stop_recap: tokio::sync::Notify::new(),
+            stop_inventory: Mutex::default(),
         };
         library.migrate().await?;
         Ok(library)
@@ -682,7 +685,7 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) mod tests {
     use super::*;
     use crate::launch::Command;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
     use tempfile::TempDir;
 
     /// Records each request instead of opening anything.

@@ -1,7 +1,8 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
+import { FolderInventory } from "./FolderInventory";
 import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
@@ -64,6 +65,11 @@ type Props = {
 export function Workspace(props: Props) {
   const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
   const [brief, setBrief] = useState<{ selected?: string[] } | null>(props.recapEntry ? {} : null);
+  const [listing, setListing] = useState(false);
+  const closeListing = () => {
+    setListing(false);
+    document.getElementById("understand-trigger")?.focus();
+  };
   const [working, setWorking] = useState<string>();
   useEffect(() => setWorking(undefined), [project.rootPath]);
   const [loaded, setLoaded] = useState(false);
@@ -282,9 +288,21 @@ export function Workspace(props: Props) {
               <Terminal />
               Terminal
             </button>
+            <button
+              id="understand-trigger"
+              aria-expanded={listing}
+              onClick={() => (listing ? closeListing() : setListing(true))}
+            >
+              <FolderSearch />
+              Understand this project
+            </button>
           </>
         )}
       </section>
+
+      {listing && !project.archived && (
+        <FolderInventory key={project.rootPath} projectId={project.id} root={project.rootPath} onClose={closeListing} />
+      )}
 
       <div className="columns overview-row">
         <section>

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 // These types mirror the Rust structs in src-tauri/src/library.rs, launch.rs and error.rs.
 
@@ -159,6 +159,17 @@ export type Since = {
   unreadable: number;
   savedTruncated: boolean;
 };
+/** One thing in the project folder, included or skipped, and why. */
+export type FolderEntry = {
+  path: string;
+  kind: "file" | "folder" | "link";
+  size: number | null;
+  modified: number;
+  included: boolean;
+  reason: string;
+};
+/** `partial` says why this isn't the whole folder. */
+export type Inventory = { entries: FolderEntry[]; partial: string[] };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -305,6 +316,13 @@ export const api = {
   /** Runs `git log` in the project folder, only when the user asks. */
   gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
   stopRecap: () => invoke<void>("stop_recap"),
+  /** Only after the user agreed to list `root`. `scope` is one folder inside it, or empty. */
+  listFolder: (projectId: number, root: string, scope: string, onCount: (count: number) => void) => {
+    const progress = new Channel<number>();
+    progress.onmessage = onCount;
+    return invoke<Inventory>("list_folder", { projectId, root, scope, progress });
+  },
+  stopListing: () => invoke<void>("stop_listing"),
   listTemplates: () => invoke<Template[]>("list_templates"),
   templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
   saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>
