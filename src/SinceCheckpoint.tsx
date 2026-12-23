@@ -16,7 +16,7 @@ function obstacle({ git }: Checkpoint, remember: boolean) {
   if (!git)
     return remember
       ? "No Git state was saved with this checkpoint. The next one you save will have it."
-      : "No Git state was saved with this checkpoint. Turn on “Remember Git state at checkpoints” below, then save one.";
+      : "No Git state was saved with this checkpoint. Turn on “Remember Git state at checkpoints” in Workspace, then save one.";
   if (git.problem) return `Git couldn’t be read at this checkpoint. ${git.problem}`;
   if (git.moved) return "The project’s folder has changed since. Save a new checkpoint to compare from.";
 }

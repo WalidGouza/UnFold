@@ -1,4 +1,4 @@
-import { File, Folder, FolderSearch, Link2, X } from "lucide-react";
+import { BookOpen, File, Folder, Link2 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Excerpts } from "./Excerpts";
 import { ProjectMemory } from "./ProjectMemory";
@@ -15,15 +15,21 @@ type Props = {
   /** The user's correction, which needs no list. */
   types: ProjectType[];
   onTypes: (types: ProjectType[]) => void;
+  /** False while another view is in front. What was listed stays. */
+  shown: boolean;
+  /** Off: only what the user said is here. */
+  analysis: boolean;
+  onAnalysis: (on: boolean) => void;
   onOverview: () => void;
-  onClose: () => void;
+  onLeave: () => void;
 };
 
 /**
- * Asks before the folder is read, then shows what was found and why. The list lives here only,
- * so closing forgets it. Mounted per project and folder.
+ * What UnFold knows about a project, and what it may read. Asks before the folder is read, then
+ * shows what was found and why. The list lives here only, so closing the project forgets it.
+ * Mounted per project and folder.
  */
-export function FolderInventory({ projectId, root, types, onTypes, onOverview, onClose }: Props) {
+export function FolderInventory({ projectId, root, types, onTypes, shown: inFront, analysis, onAnalysis, onOverview, onLeave }: Props) {
   const panel = useRef<HTMLElement>(null);
   const [scope, setScope] = useState("");
   const [count, setCount] = useState<number | null>(null);
@@ -39,12 +45,20 @@ export function FolderInventory({ projectId, root, types, onTypes, onOverview, o
   const running = count !== null;
 
   useEffect(() => {
-    panel.current!.focus({ preventScroll: true });
-    panel.current!.scrollIntoView?.({ block: "nearest" });
+    if (!document.activeElement?.closest(".views")) panel.current!.focus({ preventScroll: true });
     return () => {
       if (run.current++) void api.stopListing();
     };
   }, []);
+
+  useEffect(() => {
+    if (analysis) return;
+    // Rust stopped the reading. Its answer and the list go too.
+    run.current++;
+    setCount(null);
+    setInventory(null);
+    setProblem("");
+  }, [analysis]);
 
   async function list(event: FormEvent) {
     event.preventDefault();
@@ -81,30 +95,40 @@ export function FolderInventory({ projectId, root, types, onTypes, onOverview, o
     <section
       className="inventory"
       ref={panel}
-      aria-label="Understand this project"
+      aria-label="Project knowledge"
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          onClose();
+          onLeave();
         }
       }}
     >
       <div className="line">
         <h2>
-          <FolderSearch aria-hidden />
-          Understand this project
+          <BookOpen aria-hidden />
+          Project knowledge
         </h2>
-        <button onClick={onClose} aria-label="Close folder list">
-          <X />
-        </button>
       </div>
 
-      <Correction types={types} onSave={onTypes} />
-      <ProjectMemory projectId={projectId} root={root} revision={remembered} onOverview={onOverview} />
+      <label className="choice">
+        <input type="checkbox" checked={analysis} onChange={(e) => onAnalysis(e.target.checked)} />
+        <span>
+          Allow analysis of this project
+          <small>
+            {analysis
+              ? "UnFold still asks before it reads anything. Turning this off stops what is being read or written, and keeps this project’s files and notes from any model."
+              : "Off. Nothing reads its files and nothing goes to a model. What the files said is kept, unused. To delete it, turn this on and choose Forget analysis."}
+          </small>
+        </span>
+      </label>
 
-      {!inventory && (
+      <Correction types={types} onSave={onTypes} />
+      <ProjectMemory projectId={projectId} root={root} revision={remembered} shown={inFront} analysis={analysis} onOverview={onOverview} />
+
+      {analysis && !inventory && (
         <>
+          <h3>Choose sources</h3>
           <p>
             UnFold can list what is in <code>{root}</code>. It starts only when you say so.
           </p>
@@ -121,12 +145,12 @@ export function FolderInventory({ projectId, root, types, onTypes, onOverview, o
             <dt>Limits</dt>
             <dd>10,000 entries and 20 levels.</dd>
             <dt>Keeps</dt>
-            <dd>Nothing. The list is sent nowhere and is gone when you close it.</dd>
+            <dd>Nothing. The list is sent nowhere and is gone when you leave the project.</dd>
           </dl>
         </>
       )}
 
-      <form className="flex" onSubmit={list}>
+      {analysis && <form className="flex" onSubmit={list}>
         <Field label="Only this folder (optional)">
           <input
             value={scope}
@@ -150,14 +174,9 @@ export function FolderInventory({ projectId, root, types, onTypes, onOverview, o
             <button key="list" className={inventory ? undefined : "primary"}>
               {inventory ? "List again" : "List the folder"}
             </button>
-            {!inventory && (
-              <button type="button" onClick={onClose}>
-                Not now
-              </button>
-            )}
           </>
         )}
-      </form>
+      </form>}
       <div role="status">{running && `Listing… ${count.toLocaleString()} entries so far`}</div>
       {problem && <p role="alert">{problem}</p>}
 

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
+import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RepositoryReport, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
 import { Sparkles, ArrowRightCircle, SlidersHorizontal, FileText, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Evidence, Pin, ProjectOverview } from "./Overview";
 import { factLabel, freshness } from "./ProjectMemory";
 import { MAX_TEXT, aboutStep, leaveOut, placeOf, startsFirst } from "./context";
+import { SinceCheckpoint } from "./SinceCheckpoint";
 import { Time } from "./ui";
 
 export function RecapButton({
@@ -49,13 +50,19 @@ type Props = {
   /** Newest first, as the history shows them. */
   checkpoints: Checkpoint[];
   provider: Provider;
-  /** Nothing while Catch me up is off. The overview works without it. */
+  /** Nothing without AI recaps, or without analysis. The overview works without it. */
   model: string | null;
   /** Opens on the project overview, whatever mode was used last. */
   overview?: number;
   root: string;
   types: ProjectType[];
   onUnderstand: () => void;
+  analysis: boolean;
+  onAnalysis: () => void;
+  onSettings: () => void;
+  /** The last reading of the repository, if there is one. */
+  report?: RepositoryReport;
+  remember: boolean;
   /** The user agreed to send ticked files and facts of this project to Groq. */
   filesOnline: boolean;
   onFilesOnline: (on: boolean) => void;
@@ -93,7 +100,7 @@ function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
  * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, filesOnline, onFilesOnline }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, analysis, onAnalysis, onSettings, report, remember, filesOnline, onFilesOnline }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
     if (overview || !model) return "overview";
@@ -122,7 +129,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
     () => new Set(checkpoints.filter((c, i) => c.decision && (i < 3 || c.decisionPinned)).map(({ id }) => id)),
   );
   /** The answer, with the excerpts and facts it was written from. */
-  const [recap, setRecap] = useState<{ statements: Statement[]; excerpts: Overview["excerpts"]; facts: Memory["facts"] } | null>(null);
+  const [recap, setRecap] = useState<{ statements: Statement[]; excerpts: Overview["excerpts"]; facts: Memory["facts"]; at: number } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
   const [git, setGit] = useState<GitHistory | null>(null);
@@ -134,7 +141,8 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
   const [facts, setFacts] = useState<Memory["facts"]>([]);
   const [factRevision, setFactRevision] = useState(0);
   const [skippedFacts, setSkippedFacts] = useState(() => new Set<number>());
-  const [chosenParts, setChosenParts] = useState(() => new Set<string>());
+  const [skippedParts, setSkippedParts] = useState(() => new Set<string>());
+  const [comparing, setComparing] = useState(false);
   const [stale, setStale] = useState<Record<string, Freshness>>({});
   const [reading, setReading] = useState(false);
   const [fileProblem, setFileProblem] = useState("");
@@ -150,7 +158,10 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
   // Facts and approved files can have changed in Workspace.
   const shownBefore = useRef(shown);
   useEffect(() => {
-    if (shown && !shownBefore.current) setFactRevision((n) => n + 1);
+    if (shown && !shownBefore.current) {
+      setFactRevision((n) => n + 1);
+      if (recap?.excerpts.length) void checkFiles();
+    }
     shownBefore.current = shown;
   }, [shown]);
 
@@ -163,7 +174,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
     decisions: checkpoints.filter((c) => chosenDecisions.has(c.id) && c.decision),
     commits: git?.commits.filter(({ id }) => chosenCommits.has(id)) ?? [],
     facts: !withFiles ? [] : facts.filter(({ id }) => !skippedFacts.has(id)),
-    parts: !withFiles || !found ? [] : startsFirst(found.excerpts).filter((part) => chosenParts.has(placeOf(part))),
+    parts: !withFiles || !found ? [] : startsFirst(found.excerpts).filter((part) => !skippedParts.has(placeOf(part))),
   };
   const noteItem = (c: Checkpoint) => ({ key: `note-${c.id}`, text: c.progress + c.nextStep });
   // The latest saved state and the user's corrections first, then what Git saw, then the rest.
@@ -197,15 +208,19 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
     let current = true;
     api
       .projectMemory(projectId)
-      .then((memory) => current && setFacts(memory.facts))
+      .then((memory) => {
+        if (!current) return;
+        setFacts(memory.facts);
+        // Files were approved, revoked or read again: nothing quoted from before stays on screen.
+        if (!found || found.revision === memory.analysis?.observedAt) return;
+        showFiles(null);
+        if (mode !== "overview") setFileProblem("What UnFold remembers changed. Read the approved files again.");
+      })
       .catch((error) => current && setFileProblem(toAppError(error).message));
     return () => void (current = false);
   }, [projectId, factRevision]);
 
   function showFiles(next: Overview | null) {
-    const all = next?.excerpts.map(placeOf) ?? [];
-    // Reading again keeps what the user had unticked.
-    setChosenParts(new Set(found ? all.filter((key) => chosenParts.has(key)) : all));
     setFound(next);
     setStale({});
     setRecap(null);
@@ -322,7 +337,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
         provider,
       );
       if (run.current === mine) {
-        setRecap({ statements, excerpts: sent.parts, facts: sent.facts });
+        setRecap({ statements, excerpts: sent.parts, facts: sent.facts, at: Date.now() });
         if (sent.parts.length) void checkFiles();
       }
     } catch (error) {
@@ -365,7 +380,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
           <Sparkles aria-hidden />
           Catch me up
         </h2>
-        <small>{model ? `${groq ? "Online · Groq" : "Local"} · ${model}` : "No model · From your files only"}</small>
+        <small>{model ? `${groq ? "Online · Groq" : "Local"} · ${model}` : "No model · From your notes and files"}</small>
       </div>
       {model && <div className="brief-options">
         <div role="group" aria-label="Recap mode">
@@ -395,8 +410,50 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
           {nextStep || (mode === "overview" ? "None saved, so where the work stopped is unknown." : "None saved.")}
         </span>
       </div>
+      {!model && (
+        <div className="stopped">
+          {latest ? (
+            <>
+              <h3>Where you stopped</h3>
+              <small>
+                Checkpoint of <Time at={latest.createdAt} />
+              </small>
+              <Note progress={latest.progress || "No progress note was saved."} decision={latest.decision} />
+            </>
+          ) : (
+            <p>No checkpoint yet. Save one with Wrap up in Workspace, and it shows here.</p>
+          )}
+        </div>
+      )}
+      {report && (
+        <details onToggle={(e) => setComparing(e.currentTarget.open)}>
+          <summary>What changed in Git since a checkpoint</summary>
+          {comparing && (
+            <SinceCheckpoint projectId={projectId} checkpoints={checkpoints} remember={remember} report={report} />
+          )}
+        </details>
+      )}
+      {!analysis ? (
+        <div className="brief-hint">
+          <p>
+            Analysis is off for this project, so its files aren’t read and no recap is written. Your notes, launch
+            profiles and Git panel work as usual.
+          </p>
+          <button onClick={onAnalysis}>Turn on analysis</button>
+        </div>
+      ) : (
+        !model && (
+          <div className="brief-hint">
+            <p>
+              Everything here comes from your notes, Git and the files you approved. A written recap is optional. It needs
+              Ollama on this computer, or Groq online.
+            </p>
+            <button onClick={onSettings}>Set up AI recaps</button>
+          </div>
+        )
+      )}
       {working && <small>Working tree · {working} · Displayed locally only</small>}
-      {mode === "overview" && (
+      {analysis && mode === "overview" && (
         <ProjectOverview
           projectId={projectId}
           root={root}
@@ -510,7 +567,12 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
           <button onClick={onUnderstand}>Refresh files</button>
         </div>
       )}
-      {problem && <p role="alert">{problem}</p>}
+      {problem && (
+        <div className="line">
+          <p role="alert">{problem}</p>
+          <button onClick={onSettings}>AI settings</button>
+        </div>
+      )}
       {gitProblem && <p role="alert">{gitProblem}</p>}
       {custom && (
         <div className="brief-sources">
@@ -591,8 +653,8 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
                     <label key={placeOf(part)} className="choice note">
                       <input
                         type="checkbox"
-                        checked={chosenParts.has(placeOf(part))}
-                        onChange={(e) => setChosenParts(toggle(chosenParts, placeOf(part), e.target.checked))}
+                        checked={!skippedParts.has(placeOf(part))}
+                        onChange={(e) => setSkippedParts(toggle(skippedParts, placeOf(part), !e.target.checked))}
                       />
                       <span>
                         <code>{part.path}</code> · {part.place}
@@ -665,7 +727,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
       )}
       {recap && (
         <section className="recap" aria-label="Generated recap">
-          <small>Generated by {model}. Verify each statement against its sources.</small>
+          <small>Generated by {model} · <Time at={recap.at} />. Verify each statement against its sources.</small>
           <ul>
             {recap.statements.map((statement, i) => (
               <li key={i}>

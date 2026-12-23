@@ -317,6 +317,7 @@ impl Library {
 
     /// `None` until the user has approved files. Lists the folder again, and opens only those.
     pub async fn project_overview(&self, project_id: i64, shown: &str) -> Result<Option<Overview>> {
+        self.analysis_root(project_id).await?;
         let Some(review) = self.approved_files(project_id).await? else {
             return Ok(None);
         };
@@ -396,11 +397,11 @@ impl Library {
     ) -> Result<Vec<Part>> {
         const GONE: AppError =
             AppError::Invalid("These excerpts changed. Refresh what UnFold remembers first.");
-        let root = self.active_root(project_id).await?;
+        let root = self.analysis_root(project_id).await?;
         let review = self.approved_files(project_id).await?.ok_or(GONE)?;
         if revision != Some(review.revision) {
             return Err(AppError::Invalid(
-                "What UnFold remembers changed. Close Catch me up and open it again.",
+                "What UnFold remembers changed. Read the approved files again.",
             ));
         }
         let (level, mut files) = (review.level, review.files);
@@ -589,6 +590,35 @@ mod tests {
         ] {
             assert!(library.picked(id, vec![wrong], revision).await.is_err());
         }
+
+        // K01: one file changed, and the other is revoked. The user's own words survive both.
+        let said = "Sells tea and maps";
+        library
+            .add_fact(id, FactKind::Purpose, "", said)
+            .await
+            .unwrap();
+        library.revoke_source(id, "docs/draft.md").await.unwrap();
+        assert!(library.revoke_source(id, "docs/draft.md").await.is_err());
+        let draft = || vec![pick("docs/draft.md", "lines 1–2")];
+        assert!(library.picked(id, draft(), revision).await.is_err());
+        library.refresh_analysis(id, &shown, false).await.unwrap();
+        let found = overview().await.unwrap();
+        assert!(
+            found
+                .excerpts
+                .iter()
+                .all(|part| part.path != "docs/draft.md")
+        );
+        let again = library.picked(id, draft(), Some(found.revision)).await;
+        assert!(again.is_err());
+        let memory = library.project_memory(id).await.unwrap();
+        let claims = memory.analysis.unwrap().claims;
+        assert!(claims.iter().any(|claim| claim.text == "Sells maps."));
+        assert_eq!(memory.facts[0].text, said);
+        for path in ["README.md", "package.json"] {
+            library.revoke_source(id, path).await.unwrap();
+        }
+        assert!(overview().await.is_none(), "no approved file is left");
         assert!(platform.calls().is_empty(), "nothing was launched");
     }
 

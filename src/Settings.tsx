@@ -172,9 +172,9 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
         <label className="setting">
           <Sparkles aria-hidden />
           <span>
-            <b>Catch me up</b>
+            <b>AI recaps</b>
             <small>
-              Show Catch me up in the Library and workspace. Generate a briefing from selected notes and optional Git history with the provider you choose. UnFold remembers the mode, not the generated text.
+              Optional. Lets Catch me up write a recap of what you select, with the model you choose below. Without it, Catch me up still shows your notes, Git changes and what your approved files say.
             </small>
           </span>
           <input

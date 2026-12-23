@@ -596,3 +596,8 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .views {display:flex;gap:2px;margin:0 auto;padding:4px;background:var(--fill);border-radius:13px}
 .views button {padding:7px 14px;background:none;border:0;box-shadow:none}
 .views [aria-pressed=true] {background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
+.tabs {margin:16px 0 0;width:fit-content}
+.stopped {display:grid;gap:7px;overflow-wrap:anywhere}
+.git-items li:has(> button) {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px}
+.git-items li > button {grid-column:2;grid-row:1 / span 2;padding:6px 12px}
+.inventory .choice small {display:block;margin-top:3px}

@@ -164,7 +164,7 @@ fn unavailable(provider: Provider, model: &str, error: reqwest::Error) -> AppErr
     // A refused connection can also time out, so it's checked first.
     AppError::Recap(match provider {
         Provider::Local if error.is_connect() => {
-            "Ollama isn't running on this computer. Start it, or turn off Catch me up in Settings."
+            "Ollama isn't running on this computer. Start it, or turn off AI recaps in Settings."
                 .into()
         }
         Provider::Local if error.is_timeout() => "The local model took too long.".into(),
@@ -348,14 +348,15 @@ impl Library {
         mode: Mode,
         shown: Provider,
     ) -> Result<Vec<Statement>> {
+        self.analysis_root(project_id).await?;
         let settings = self.settings().await?;
         let provider = settings.ai_provider;
         if !settings.ai_recap {
-            return Err(AppError::Invalid("Turn on Catch me up in Settings first."));
+            return Err(AppError::Invalid("Turn on AI recaps in Settings first."));
         }
         if provider != shown {
             return Err(AppError::Invalid(
-                "The AI provider changed. Close Catch me up and open it again.",
+                "The AI provider changed. Go back to the Library and open the project again.",
             ));
         }
         let Selection {
@@ -402,7 +403,7 @@ impl Library {
         });
         if facts.len() != said.len() {
             return Err(AppError::Invalid(
-                "What you said about this project changed. Close Catch me up and open it again.",
+                "What you said about this project changed. Go to Workspace and back, then try again.",
             ));
         }
 
@@ -464,6 +465,11 @@ impl Library {
                 "That's too much text at once. Untick something.",
             ));
         }
+        // Listens from here on, so a stop between the last checks and the request isn't missed.
+        let stopped = self.stop_recap.notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        self.analysis_root(project_id).await?;
         // Asked last, so an agreement taken back while the files were read counts.
         if provider == Provider::Groq && from_files {
             let agreed: bool = sqlx::query_scalar("SELECT files_online FROM projects WHERE id = ?")
@@ -677,7 +683,7 @@ impl Library {
         // Stopping drops the request, which also stops the local runtime's work.
         let body = tokio::select! {
             result = call => result.map_err(|e| unavailable(provider, model, e))??,
-            () = self.stop_recap.notified() => return Err(AppError::Cancelled),
+            () = stopped => return Err(AppError::Cancelled),
         };
         let Some(content) = body.pointer(answer).and_then(|v| v.as_str()) else {
             return Err(refused(provider, model, StatusCode::OK, None));
@@ -1092,11 +1098,14 @@ mod tests {
                     Err(_) => tokio::task::yield_now().await,
                 }
             };
-            library.stop_recap();
+            // Which stops the recap too.
+            library.set_analysis(id, false).await.unwrap();
             held
         };
         let (result, _) = tokio::join!(recap, stop);
         assert!(matches!(result, Err(AppError::Cancelled)), "{result:?}");
+        let refused = library.catch_me_up(id, vec![checkpoint], vec![]).await;
+        assert!(refused.unwrap_err().to_string().contains("Analysis is off"));
     }
 
     #[tokio::test]

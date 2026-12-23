@@ -33,11 +33,14 @@ type Props = {
   root: string;
   /** Goes up each time an analysis is remembered. */
   revision: number;
+  /** Facts can change in the other views, so they are read again when this one is back. */
+  shown: boolean;
+  analysis: boolean;
   onOverview: () => void;
 };
 
 /** What the user said, and what the remembered files say. Shown apart, because either can be wrong. */
-export function ProjectMemory({ projectId, root, revision, onOverview }: Props) {
+export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, onOverview }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
   const [states, setStates] = useState<Record<string, Freshness>>({});
@@ -68,11 +71,13 @@ export function ProjectMemory({ projectId, root, revision, onOverview }: Props) 
   }
 
   useEffect(() => {
-    void load();
-    setRefreshed(null);
-    if (revision) heading.current!.focus();
+    if (shown) void load();
     return () => void run.current++;
-  }, [projectId, revision]);
+  }, [projectId, revision, shown, allowed]);
+  useEffect(() => {
+    setRefreshed(null);
+    if (revision) heading.current?.focus();
+  }, [revision, allowed]);
 
   function stop() {
     refresher.current.run++;
@@ -145,7 +150,7 @@ export function ProjectMemory({ projectId, root, revision, onOverview }: Props) 
         What UnFold remembers
       </h3>
       {!facts.length && !analysis && (
-        <small>Nothing yet. Write a fact yourself, or list the folder and review excerpts of its files.</small>
+        <small>Nothing yet. Write a fact yourself{allowed && ", or list the folder and review excerpts of its files"}.</small>
       )}
       {facts.length > 0 && (
         <ul className="facts" aria-label="What you said">
@@ -323,7 +328,7 @@ export function ProjectMemory({ projectId, root, revision, onOverview }: Props) 
         </>
       )}
       {analysis && (
-        <details>
+        <details open>
           <summary>
             {analysis.sources.length} {analysis.sources.length === 1 ? "file" : "files"} remembered
           </summary>
@@ -339,6 +344,13 @@ export function ProjectMemory({ projectId, root, revision, onOverview }: Props) 
                   {places.join(", ")} · Read <Time at={readAt} /> ·{" "}
                   {states[path] ? freshness[states[path]] : "Checking…"}
                 </small>
+                <button
+                  disabled={saving || refreshing}
+                  aria-label={`Stop using ${path}`}
+                  onClick={() => change(() => api.revokeSource(projectId, path))}
+                >
+                  Stop using
+                </button>
               </li>
             ))}
           </ul>

@@ -42,8 +42,8 @@ const navigation = [
   { view: "archive", label: "Archive", Icon: Archive },
 ] as const;
 
-/** The two sides of an open project. */
-export type View = "workspace" | "intelligence";
+/** Workspace, and the tabs of Intelligence. */
+export type View = "workspace" | "overview" | "knowledge";
 
 /** What the last Resume did, or why it stopped. */
 export type Launch = { projectId: number; profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
@@ -328,7 +328,7 @@ export function App() {
   const launched = launch?.projectId === openId ? launch : null;
 
   const actions: ProjectActions = {
-    onRecap: settings.aiRecap ? ({ id }) => openProject(id, "intelligence") : undefined,
+    onRecap: ({ id }) => openProject(id, "overview"),
     onOpen: ({ id }) => openProject(id),
     onResume: ({ id }, profileId, actionIds) => resume(id, profileId, false, actionIds),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
@@ -343,6 +343,12 @@ export function App() {
       saveThenReload(
         () => api.setProjectTypes(id, types),
         types.length ? "Project type saved" : "Project type removed",
+        id,
+      ),
+    onAnalysis: ({ id }, on) =>
+      saveThenReload(
+        () => api.setAnalysis(id, on),
+        on ? "Analysis on. Nothing is read until you ask." : "Analysis off for this project",
         id,
       ),
     onFilesOnline: ({ id }, on) =>

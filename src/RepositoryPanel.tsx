@@ -12,11 +12,13 @@ type Props = {
   remember: boolean;
   onRemember: (on: boolean) => void;
   onChecked: (text?: string) => void;
+  /** The same object while nothing changed. */
+  onReport: (report?: RepositoryReport) => void;
   onRecap?: (ids: string[]) => void;
 };
 
 /** Mounted per project/root pair. Reads Git when the workspace opens and when the window gets focus again. */
-export function RepositoryPanel({ projectId, checkpoints, remember, onRemember, onRecap, onChecked }: Props) {
+export function RepositoryPanel({ projectId, checkpoints, remember, onRemember, onRecap, onChecked, onReport }: Props) {
   const [present, setPresent] = useState(false);
   const [report, setReport] = useState<RepositoryReport>();
   const [error, setError] = useState("");
@@ -60,6 +62,8 @@ export function RepositoryPanel({ projectId, checkpoints, remember, onRemember, 
       window.removeEventListener("focus", check);
     };
   }, [projectId, attempt]);
+
+  useEffect(() => onReport(report), [report]);
 
   // Shown without a repository too while it's remembered, so it can always be turned off.
   if (!present && !error && !remember) return null;

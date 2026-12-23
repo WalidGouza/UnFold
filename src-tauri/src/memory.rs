@@ -185,7 +185,8 @@ impl Library {
         .fetch_all(&self.db)
         .await?;
         let found: Option<(Level, i64, i64)> = sqlx::query_as(
-            "SELECT level, observed_at, extractor FROM analyses WHERE project_id = ?",
+            "SELECT level, observed_at, extractor FROM analyses
+             WHERE project_id = ? AND project_id IN (SELECT id FROM projects WHERE analysis)",
         )
         .bind(project_id)
         .fetch_optional(&self.db)
@@ -225,7 +226,9 @@ impl Library {
             .fetch_one(&self.db)
             .await?;
         let sources: Vec<(String, i64, i64)> = sqlx::query_as(
-            "SELECT path, size, modified FROM analysis_sources WHERE project_id = ? ORDER BY id",
+            "SELECT path, size, modified FROM analysis_sources
+             WHERE project_id = ? AND project_id IN (SELECT id FROM projects WHERE analysis)
+             ORDER BY id",
         )
         .bind(project_id)
         .fetch_all(&self.db)
@@ -355,6 +358,64 @@ impl Library {
         Ok(())
     }
 
+    /// The project folder, unless the user turned the analysis of this project off.
+    pub(crate) async fn analysis_root(&self, project_id: i64) -> Result<String> {
+        let root = self.active_root(project_id).await?;
+        let on: bool = sqlx::query_scalar("SELECT analysis FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(&self.db)
+            .await?;
+        if !on {
+            return Err(AppError::Invalid(
+                "Analysis is off for this project. Turn it on in Intelligence first.",
+            ));
+        }
+        Ok(root)
+    }
+
+    /// Turning it off also ends what is running. It is saved first, so nothing can start between.
+    pub async fn set_analysis(&self, project_id: i64, on: bool) -> Result<()> {
+        self.active_root(project_id).await?;
+        sqlx::query("UPDATE projects SET analysis = ? WHERE id = ?")
+            .bind(on)
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        if !on {
+            self.stop_inventory();
+            self.stop_recap();
+        }
+        Ok(())
+    }
+
+    /// Takes back the approval of one file, with what it said. The others stay approved.
+    pub async fn revoke_source(&self, project_id: i64, path: &str) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        let gone = sqlx::query("DELETE FROM analysis_sources WHERE project_id = ? AND path = ?")
+            .bind(project_id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+        if gone.rows_affected() == 0 {
+            return Err(AppError::Invalid("This file was already removed."));
+        }
+        for query in [
+            // A new revision: what was read with the old one can't be used any more.
+            "UPDATE analyses SET observed_at = observed_at + 1 WHERE project_id = ?",
+            "DELETE FROM analyses WHERE project_id = ?
+             AND project_id NOT IN (SELECT project_id FROM analysis_sources)",
+        ] {
+            sqlx::query(query)
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        self.stop_inventory();
+        self.stop_recap();
+        Ok(())
+    }
+
     pub async fn add_fact(
         &self,
         project_id: i64,
@@ -426,7 +487,7 @@ pub(crate) async fn same_folder(
     shown: &str,
 ) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ? AND root_path = ? AND NOT archived)",
+        "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ? AND root_path = ? AND NOT archived AND analysis)",
     )
     .bind(project_id)
     .bind(shown)
@@ -744,5 +805,59 @@ mod tests {
         library.remove_project(id).await.unwrap();
         assert_eq!(rows(&library).await, 0);
         assert!(library.project_memory(id).await.unwrap().facts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn s02_analysis_off_reads_nothing_and_leaves_manual_work() {
+        let dir = TempDir::new().unwrap();
+        let (library, id, _root, shown) = shop(&dir).await;
+        let files = approve(&preview(&library, id, &shown).await);
+        let remember = || library.remember_analysis(id, &shown, Level::Standard, files.clone());
+        remember().await.unwrap();
+        library
+            .add_fact(id, FactKind::Constraint, "", "Offline")
+            .await
+            .unwrap();
+        library.set_analysis(id, false).await.unwrap();
+
+        let paths = || vec!["README.md".to_owned()];
+        let off = [
+            library.project_overview(id, &shown).await.err(),
+            library
+                .preview_sources(id, &shown, paths(), Level::Quick)
+                .await
+                .err(),
+            library
+                .read_manifests(id, &shown, vec!["package.json".into()])
+                .await
+                .err(),
+            library
+                .inventory(id, &shown, String::new(), |_| {})
+                .await
+                .err(),
+            library.refresh_analysis(id, &shown, false).await.err(),
+            remember().await.err(),
+        ];
+        for error in off {
+            let error = error.expect("refused").to_string();
+            assert!(error.contains("Analysis is off"), "{error}");
+        }
+        assert!(library.check_sources(id).await.unwrap().is_empty());
+        let memory = library.project_memory(id).await.unwrap();
+        assert!(memory.analysis.is_none());
+        assert_eq!(memory.facts[0].text, "Offline");
+        library
+            .add_fact(id, FactKind::Constraint, "", "Free")
+            .await
+            .unwrap();
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 1);
+
+        // Off survives a backup.
+        let backup = dir.path().join("backup.json");
+        library.export_backup(&backup).await.unwrap();
+        library.set_analysis(id, true).await.unwrap();
+        assert!(library.project_memory(id).await.unwrap().analysis.is_some());
+        library.restore_backup(&backup, true).await.unwrap();
+        assert!(!library.projects().await.unwrap()[0].analysis);
     }
 }

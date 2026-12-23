@@ -27,6 +27,8 @@ export type Project = {
   gitSnapshots: boolean;
   /** The user agreed that ticked file excerpts and project facts can go to Groq. */
   filesOnline: boolean;
+  /** Off: nothing reads its files to describe it, and nothing goes to a model. */
+  analysis: boolean;
   /** What the user says it is. Empty without a correction. */
   types: ProjectType[];
   lastActivityAt: number;
@@ -350,8 +352,10 @@ export const api = {
     invoke<void>("approve_command", { projectId, actionId, seen }),
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
   setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
-  /** Turning it off forgets the project's saved Git states. */
   setFilesOnline: (projectId: number, on: boolean) => invoke<void>("set_files_online", { projectId, on }),
+  /** Turning it off also stops what is being read or written. */
+  setAnalysis: (projectId: number, on: boolean) => invoke<void>("set_analysis", { projectId, on }),
+  /** Turning it off forgets the project's saved Git states. */
   setGitSnapshots: (projectId: number, on: boolean) => invoke<void>("set_git_snapshots", { projectId, on }),
   /** Reads the repository only. Never moves the baseline. */
   sinceCheckpoint: (projectId: number, checkpointId: number) => invoke<Since>("since_checkpoint", { projectId, checkpointId }),
@@ -424,6 +428,8 @@ export const api = {
   /** Reads only the remembered files that changed, or all of them with `verify`. */
   refreshAnalysis: (projectId: number, root: string, verify: boolean) =>
     invoke<Refreshed>("refresh_analysis", { projectId, root, verify }),
+  /** Takes back the approval of one file. */
+  revokeSource: (projectId: number, path: string) => invoke<void>("revoke_source", { projectId, path }),
   forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
   addFact: (projectId: number, kind: FactKind, about: string, text: string) =>
     invoke<void>("add_fact", { projectId, kind, about, text }),

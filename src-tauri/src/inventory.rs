@@ -393,8 +393,9 @@ impl Library {
         scope: String,
         progress: impl FnMut(usize) + Send + 'static,
     ) -> Result<Inventory> {
-        let root = self.shown_root(project_id, shown).await?;
+        // Before the check, so turning the analysis off always stops this or refuses it.
         let stop = self.begin();
+        let root = self.shown_root(project_id, shown).await?;
         tokio::task::spawn_blocking(move || {
             scan(Path::new(&root), &scope, MAX_ENTRIES, &stop, progress)
         })
@@ -442,8 +443,8 @@ impl Library {
         shown: &str,
         job: impl FnOnce(&Path, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let root = PathBuf::from(self.shown_root(project_id, shown).await?);
         let stop = self.begin();
+        let root = PathBuf::from(self.shown_root(project_id, shown).await?);
         let reading = tokio::task::spawn_blocking(move || job(&root, &stop));
         // A thread can't be killed, so a stuck one is left behind and its answer dropped.
         tokio::time::timeout(READ_WAIT, reading)
@@ -457,7 +458,7 @@ impl Library {
 
     /// The project folder, if it is still the one the window named when the user agreed.
     async fn shown_root(&self, project_id: i64, shown: &str) -> Result<String> {
-        let root = self.active_root(project_id).await?;
+        let root = self.analysis_root(project_id).await?;
         if root != shown {
             return Err(AppError::Invalid(
                 "The project folder changed. Close this and open it again.",

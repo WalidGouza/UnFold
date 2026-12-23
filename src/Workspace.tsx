@@ -1,6 +1,6 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, LayoutGrid, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Sparkles, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, BookOpen, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, LayoutGrid, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type RepositoryReport, type Resource, type Setup, api } from "./api";
 import type { Launch, View } from "./App";
 import { FolderInventory } from "./FolderInventory";
 import { RepositoryPanel } from "./RepositoryPanel";
@@ -67,24 +67,22 @@ export function Workspace(props: Props) {
   const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onView } = props;
   // An archived project only has its Workspace.
   const view = project.archived ? "workspace" : props.view;
+  /** The Intelligence tab to go back to. */
+  const tab = useRef<View>("overview");
+  if (view !== "workspace") tab.current = view;
   /** Nothing until Intelligence is first opened. Then it stays, so choices survive a visit to Workspace. */
   const [brief, setBrief] = useState<{ selected?: string[]; overview?: number } | null>(null);
-  if (view === "intelligence" && !brief) setBrief({});
-  const [listing, setListing] = useState(false);
-  const closeListing = () => {
-    setListing(false);
-    document.getElementById("understand-trigger")?.focus();
-  };
+  if (view === "overview" && !brief) setBrief({});
+  const [knowledge, setKnowledge] = useState(false);
+  if (view === "knowledge" && !knowledge) setKnowledge(true);
+  const model = project.analysis ? props.model : null;
+  const [report, setReport] = useState<RepositoryReport>();
   const [working, setWorking] = useState<string>();
   useEffect(() => setWorking(undefined), [project.rootPath]);
   const [loaded, setLoaded] = useState(false);
   const showOverview = () => {
     setBrief({ ...brief, overview: (brief?.overview ?? 0) + 1 });
-    onView("intelligence");
-  };
-  const showListing = () => {
-    setListing(true);
-    onView("workspace");
+    onView("overview");
   };
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
@@ -115,8 +113,8 @@ export function Workspace(props: Props) {
   // A new checkpoint is new evidence: the next visit to Intelligence starts from it.
   const latestId = checkpoints[0]?.id;
   useEffect(() => {
-    if (view === "workspace") setBrief(null);
-  }, [latestId]);
+    if (view !== "overview") setBrief(null);
+  }, [latestId, project.analysis]);
 
   const loadSetup = () => run(async () => setSetup(await api.getSetup(project.id)), project.id);
   useEffect(() => void loadSetup(), [project.id, project.rootPath, project.lastActivityAt]);
@@ -221,7 +219,7 @@ export function Workspace(props: Props) {
               <LayoutGrid />
               Workspace
             </button>
-            <button aria-pressed={view === "intelligence"} onClick={() => onView("intelligence")}>
+            <button aria-pressed={view !== "workspace"} onClick={() => onView(tab.current)}>
               <Sparkles />
               Intelligence
             </button>
@@ -251,9 +249,7 @@ export function Workspace(props: Props) {
           <>
             <div className="contents" hidden={view !== "workspace"}>
             <ResumeButton project={project} actions={actions} resuming={resuming} profileId={chosenId} />
-            {props.model ? (
-              <RecapButton project={project} onClick={() => onView("intelligence")} />
-            ) : <button className="recap-settings" onClick={props.onSettings} title="Enable local Catch me up in Settings">Recap settings</button>}
+            <RecapButton project={project} onClick={() => onView("overview")} />
             <button onClick={() => wrapUp()}><Check />Wrap up</button>
             {usable.length > 0 && (
               <select
@@ -276,7 +272,7 @@ export function Workspace(props: Props) {
             )}
             <small>{explain()}</small>
             </div>
-            {view === "intelligence" && (
+            {view !== "workspace" && (
               <button onClick={() => onView("workspace")}>
                 <ChevronLeft />
                 Back to Workspace
@@ -286,23 +282,58 @@ export function Workspace(props: Props) {
         )}
       </Hero>
 
+      {view !== "workspace" && (
+        <div className="views tabs" role="group" aria-label="Intelligence">
+          <button aria-pressed={view === "overview"} onClick={() => onView("overview")}>
+            <Sparkles />
+            Overview
+          </button>
+          <button aria-pressed={view === "knowledge"} onClick={() => onView("knowledge")}>
+            <BookOpen />
+            Knowledge
+          </button>
+        </div>
+      )}
+
+      {knowledge && !project.archived && (
+        <div hidden={view !== "knowledge"}>
+          <FolderInventory
+            key={project.rootPath}
+            projectId={project.id}
+            root={project.rootPath}
+            shown={view === "knowledge"}
+            analysis={project.analysis}
+            onAnalysis={(on) => actions.onAnalysis(project, on)}
+            types={project.types}
+            onTypes={(types) => actions.onTypes(project, types)}
+            onOverview={showOverview}
+            onLeave={() => onView("workspace")}
+          />
+        </div>
+      )}
+
       {brief && !project.archived && (
-        <div hidden={view !== "intelligence"}>
+        <div hidden={view !== "overview"}>
           {loaded ? (
             <Briefing
-              key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, latestId])}
-              shown={view === "intelligence"}
+              key={JSON.stringify([project.rootPath, props.provider, model, brief.selected, latestId])}
+              shown={view === "overview"}
               selected={brief.selected}
               overview={brief.overview}
               root={project.rootPath}
               types={project.types}
-              onUnderstand={showListing}
+              onUnderstand={() => onView("knowledge")}
+              analysis={project.analysis}
+              onAnalysis={() => actions.onAnalysis(project, true)}
+              onSettings={props.onSettings}
+              report={report}
+              remember={project.gitSnapshots}
               filesOnline={project.filesOnline}
               onFilesOnline={(on) => actions.onFilesOnline(project, on)}
               projectId={project.id}
               checkpoints={checkpoints}
               provider={props.provider}
-              model={props.model}
+              model={model}
               onLeave={() => onView("workspace")}
               working={working}
             />
@@ -343,29 +374,9 @@ export function Workspace(props: Props) {
               <Terminal />
               Terminal
             </button>
-            <button
-              id="understand-trigger"
-              aria-expanded={listing}
-              onClick={() => (listing ? closeListing() : setListing(true))}
-            >
-              <FolderSearch />
-              Understand this project
-            </button>
           </>
         )}
       </section>
-
-      {listing && !project.archived && (
-        <FolderInventory
-          key={project.rootPath}
-          projectId={project.id}
-          root={project.rootPath}
-          types={project.types}
-          onTypes={(types) => actions.onTypes(project, types)}
-          onOverview={showOverview}
-          onClose={closeListing}
-        />
-      )}
 
       <div className="columns overview-row">
         <section>
@@ -426,11 +437,12 @@ export function Workspace(props: Props) {
           remember={project.gitSnapshots}
           onRemember={(on) => actions.onRememberGit(project, on)}
           onChecked={setWorking}
+          onReport={setReport}
           onRecap={
-            props.model
+            model
               ? (selected) => {
                   setBrief({ selected });
-                  onView("intelligence");
+                  onView("overview");
                 }
               : undefined
           }

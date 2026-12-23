@@ -72,7 +72,7 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub terminal: Terminal,
     pub layout: Layout,
-    /// Catch me up stays hidden until the user turns it on.
+    /// No model writes anything until the user turns it on.
     pub ai_recap: bool,
     /// A model already downloaded into the local runtime.
     pub ai_model: String,

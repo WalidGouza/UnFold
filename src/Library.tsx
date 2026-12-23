@@ -73,7 +73,7 @@ export function Library(props: Props) {
       {latest && (
         <Hero project={latest} eyebrow="Continue" title={<h2>{latest.name}</h2>}>
           <ResumeButton project={latest} actions={actions} resuming={resuming} />
-          {actions.onRecap && <RecapButton project={latest} onClick={() => actions.onRecap?.(latest)} />}
+          <RecapButton project={latest} onClick={() => actions.onRecap(latest)} />
           <button onClick={() => actions.onOpen(latest)}>View workspace</button>
         </Hero>
       )}

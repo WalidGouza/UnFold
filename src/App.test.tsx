@@ -43,6 +43,7 @@ const storefront: Project = {
   trackChanges: false,
   gitSnapshots: false,
   filesOnline: false,
+  analysis: true,
   types: [],
   lastActivityAt: Date.now(),
   pin: null,
@@ -109,6 +110,12 @@ const card = (name: string) =>
 async function openWorkspace() {
   await userEvent.click(await card("Storefront"));
   await screen.findByRole("heading", { name: "Storefront", level: 1 });
+}
+
+/** The tab where files are chosen. */
+async function openKnowledge() {
+  await userEvent.click(screen.getByRole("button", { name: "Intelligence" }));
+  await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
 }
 
 test("an empty library offers the first project and no Continue", async () => {
@@ -1175,7 +1182,8 @@ test("M6: Catch me up is off by default, shows what it sends, and labels and sou
   const { unmount } = render(<App />);
   await openWorkspace();
   await screen.findByText("Switched to Chicago");
-  expect(screen.queryByRole("button", { name: "Catch me up" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  expect(screen.queryByRole("button", { name: "Generate recap" })).toBeNull();
   unmount();
 
   commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
@@ -1308,17 +1316,13 @@ test("F01: the folder is listed only after consent, with counts, reasons and a p
   commands.list_folder = () => new Promise((resolve) => (answer = resolve));
   render(<App />);
   await openWorkspace();
-  const trigger = screen.getByRole("button", { name: "Understand this project" });
-  await userEvent.click(trigger);
-  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
   panel.getByText("D:\\Projects\\Storefront");
-  await userEvent.click(panel.getByRole("button", { name: "Not now" }));
-  expect(document.activeElement).toBe(trigger);
   expect([...calls("list_folder"), ...calls("stop_listing")]).toEqual([]);
 
   // A stopped listing shows nothing, even if its answer comes late.
-  await userEvent.click(trigger);
-  const again = within(screen.getByRole("region", { name: "Understand this project" }));
+  const again = within(screen.getByRole("region", { name: "Project knowledge" }));
   await userEvent.type(again.getByLabelText(/Only this folder/), "docs");
   await userEvent.click(again.getByRole("button", { name: "List the folder" }));
   const sent = calls("list_folder")[0][1];
@@ -1370,8 +1374,8 @@ test("F03: suggestions show their files, package files are read only when ticked
   ];
   render(<App />);
   await openWorkspace();
-  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
-  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
   await userEvent.click(panel.getByRole("button", { name: "List the folder" }));
   const suggested = within(await panel.findByRole("list", { name: "Suggested types" }));
   suggested.getByText("Package or build files: package.json and 3 more");
@@ -1431,8 +1435,8 @@ test("F04, F05: only ticked files are read, and each excerpt is reviewed as plai
   ];
   render(<App />);
   await openWorkspace();
-  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
-  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
   await userEvent.click(panel.getByRole("button", { name: "List the folder" }));
   await panel.findByText(/^2 files ticked/);
   expect(panel.getByRole("radio", { name: "Standard" })).toHaveProperty("checked", true);
@@ -1473,7 +1477,8 @@ test("F04, F05: only ticked files are read, and each excerpt is reviewed as plai
   expect(calls("remember_analysis")).toEqual([
     ["remember_analysis", { projectId: 1, root: "D:\\Projects\\Storefront", level: "deep", files }],
   ]);
-  await waitFor(() => expect(calls("project_memory")).toHaveLength(2));
+  // Three when both tabs were opened, and once more because an analysis was remembered.
+  await waitFor(() => expect(calls("project_memory")).toHaveLength(4));
   expect(calls("catch_me_up")).toEqual([]);
 
   // The choices survive going back.
@@ -1500,8 +1505,8 @@ test("F06: a correction stays beside the files that disagree, and forgetting kee
   commands.remove_fact = () => void (memory.facts = []);
   render(<App />);
   await openWorkspace();
-  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
-  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
   await panel.findByText("Sells tea");
   await panel.findByText(/lines 1–2 · The file changed since/, { selector: ".facts small" });
 
@@ -1548,9 +1553,8 @@ test("F07: a refresh says what changed, and a stopped or failed one changes noth
   };
   render(<App />);
   await openWorkspace();
-  const trigger = screen.getByRole("button", { name: "Understand this project" });
-  await userEvent.click(trigger);
-  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
   await panel.findByText(/can’t be reached now/, { selector: ".facts small" });
   await userEvent.click(panel.getByRole("button", { name: "Refresh" }));
   await panel.findByText("Not there. What UnFold remembered is unchanged.");
@@ -1585,7 +1589,7 @@ test("F07: a refresh says what changed, and a stopped or failed one changes noth
   // Closing stops a running one.
   commands.refresh_analysis = () => new Promise(() => {});
   await userEvent.click(panel.getByRole("button", { name: "Refresh" }));
-  await userEvent.click(panel.getByRole("button", { name: "Close folder list" }));
+  await userEvent.click(within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" }));
   expect(calls("stop_listing")).toHaveLength(2);
 });
 
@@ -1630,8 +1634,8 @@ test("A01: an unseen project is described without a model, checkpoints or Git", 
   commands.project_overview = () => described;
   commands.add_fact = ({ kind, about, text }) => void memory.facts.push({ id: 1, kind, about, text });
   commands.edit_fact = ({ text }) => void (memory.facts = [{ id: 1, kind: "purpose", about: "", text }]);
-  await userEvent.click(screen.getByRole("button", { name: "What is this project?" }));
-  expect(screen.queryByRole("region", { name: "Understand this project" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+  expect(screen.queryByRole("region", { name: "Project knowledge" })).toBeNull();
   await panel().findByText("Sells coffee.");
   panel().getByText("Sells tea.");
   panel().getByText(/More than one file describes it/);
@@ -2104,7 +2108,7 @@ test("S01: a launch that ends late never shows in another project", async () => 
 test("S01: leaving a project asks before it drops a fact being written", async () => {
   render(<App />);
   await openWorkspace();
-  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
+  await openKnowledge();
   await userEvent.click(await screen.findByRole("button", { name: "Write a fact" }));
   const back = within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" });
   const text = screen.getByLabelText("What should UnFold remember?");
@@ -2129,4 +2133,125 @@ test("an archived project has only its Workspace", async () => {
   await openWorkspace();
   expect(screen.queryByRole("group", { name: "Project view" })).toBeNull();
   await screen.findByRole("heading", { name: "Checkpoint history" });
+});
+
+test("S02: without a model, Git, files or folder, Intelligence explains itself and leads back", async () => {
+  commands.repository_marker = () => false;
+  render(<App />);
+  await openWorkspace();
+  const back = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+    screen.getByRole("button", { name: "Resume" });
+  };
+  const panel = () => within(screen.getByRole("region", { name: "Catch me up" }));
+  // Notes only: they are shown as saved, and setting up a model is an offer.
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  await screen.findByRole("heading", { name: "Where you stopped" });
+  panel().getByText(checkpoint.progress);
+  panel().getByRole("button", { name: "Set up AI recaps" });
+  await panel().findByText(/haven’t approved any file/);
+  expect(panel().queryByText(/What changed in Git/)).toBeNull();
+  await back();
+
+  // An unreachable folder, then an empty one.
+  commands.list_folder = () => {
+    throw { kind: "folderMissing", message: "The folder can’t be reached." };
+  };
+  await openKnowledge();
+  const known = within(screen.getByRole("region", { name: "Project knowledge" }));
+  await userEvent.click(known.getByRole("button", { name: "List the folder" }));
+  await known.findByText("The folder can’t be reached.");
+  commands.list_folder = () => ({ entries: [], partial: [], identity: { types: [], components: [], manifests: [] }, sources: [] });
+  await userEvent.click(known.getByRole("button", { name: "List the folder" }));
+  await known.findByText("Nothing here.");
+  await back();
+  // The tab that was open comes back, with its list.
+  await userEvent.click(screen.getByRole("button", { name: "Intelligence" }));
+  known.getByText("Nothing here.");
+  expect([...calls("catch_me_up"), ...calls("git_history"), ...calls("resume_project")]).toEqual([]);
+});
+
+test("S02: a model that doesn’t answer leaves the choices and the way back", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.catch_me_up = () => {
+    throw { kind: "recap", message: "Ollama isn’t running." };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  await userEvent.click(await screen.findByText("Generate recap"));
+  await screen.findByText("Ollama isn’t running.");
+  screen.getByRole("button", { name: "Retry" });
+  screen.getByRole("button", { name: "AI settings" });
+  await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+  screen.getByRole("button", { name: "Resume" });
+});
+
+test("S02: analysis off for a project ends the reading and hides what needs it", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  let analysis = true;
+  commands.list_projects = () => [{ ...storefront, analysis }];
+  commands.set_analysis = ({ on }) => void (analysis = on);
+  let answer = (_: unknown) => {};
+  commands.list_folder = () => new Promise((resolve) => (answer = resolve));
+  render(<App />);
+  await openWorkspace();
+  await openKnowledge();
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
+  await userEvent.click(panel.getByRole("button", { name: "List the folder" }));
+  await userEvent.click(panel.getByRole("checkbox", { name: /^Allow analysis/ }));
+  expect(calls("set_analysis")).toEqual([["set_analysis", { projectId: 1, on: false }]]);
+  await panel.findByText(/^Off\. Nothing reads/);
+  expect(panel.queryByRole("button", { name: /List/ })).toBeNull();
+  await act(async () => answer({ entries: [], partial: [], identity: { types: [], components: [], manifests: [] }, sources: [] }));
+  expect(panel.queryByText("Nothing here.")).toBeNull();
+  // The user's own facts don't need it.
+  panel.getByRole("button", { name: "Write a fact" });
+
+  await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+  await screen.findByText(/Analysis is off for this project/);
+  expect(screen.queryByText("Generate recap")).toBeNull();
+  expect(calls("project_overview")).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Turn on analysis" }));
+  await screen.findByText("Generate recap");
+  await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+  screen.getByRole("button", { name: "Resume" });
+});
+
+test("K01: revoking a file removes its excerpts from the overview, and a pinned fact stays", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  const file = (path: string) => ({ path, places: ["lines 1–3"], readAt: 1 });
+  const memory = {
+    facts: [{ id: 1, kind: "purpose", about: "", text: "Sells tea and maps", updatedAt: 1 }],
+    analysis: { level: "standard", observedAt: 7, outdated: false, sources: [file("README.md"), file("docs/draft.md")], claims: [readmeClaim] },
+  };
+  let overview = described;
+  commands.project_memory = () => structuredClone(memory);
+  commands.project_overview = () => overview;
+  commands.check_sources = () => [["README.md", "changed"], ["docs/draft.md", "current"]];
+  commands.revoke_source = ({ path }) => {
+    memory.analysis.sources = memory.analysis.sources.filter((source) => source.path !== path);
+    memory.analysis.observedAt = 8;
+    overview = { ...described, revision: 8, openings: [], excerpts: described.excerpts.slice(0, 2) };
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  const recap = within(await screen.findByRole("region", { name: "Catch me up" }));
+  await userEvent.click(recap.getByText("Project overview"));
+  await recap.findByText("Sells coffee.");
+
+  await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+  const panel = within(screen.getByRole("region", { name: "Project knowledge" }));
+  await panel.findByText(/The file changed since/, { selector: ".git-items small" });
+  panel.getByText("Your files say something else");
+  await userEvent.click(panel.getByRole("button", { name: "Stop using docs/draft.md" }));
+  await waitFor(() => expect(panel.queryByText("docs/draft.md")).toBeNull());
+  panel.getByText("Sells tea and maps");
+
+  await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+  await waitFor(() => expect(calls("project_overview")).toHaveLength(2));
+  await waitFor(() => expect(recap.queryByText("Sells coffee.")).toBeNull());
+  await recap.findByText("Sells tea.");
+  expect(recap.getAllByText("Sells tea and maps").length).toBeGreaterThan(0);
 });
