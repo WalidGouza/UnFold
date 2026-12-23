@@ -325,6 +325,35 @@ fn unreadable(_: git2::Error) -> String {
     "Git could not read the local history or index. Check the repository and retry.".into()
 }
 
+/// What differs between the last commit and `bytes`, the file as it was just read. `None` when
+/// nothing does, or when there is no earlier version to compare.
+pub fn diff(root: &Path, path: &str, bytes: &[u8]) -> Option<String> {
+    let repository = open(root).ok()?;
+    let tree = repository.head().ok()?.peel_to_tree().ok()?;
+    let id = tree.get_path(Path::new(path)).ok()?.id();
+    let before = repository.find_blob(id).ok()?;
+    let name = Some(Path::new(path));
+    // Windows line endings alone aren't a change.
+    let mut options = DiffOptions::new();
+    options.ignore_whitespace_eol(true);
+    let options = Some(&mut options);
+    let patch = Patch::from_blob_and_buffer(&before, name, bytes, name, options).ok()?;
+    let hunks: Vec<String> = (0..patch.num_hunks())
+        .filter_map(|hunk| {
+            let mut text = String::from_utf8_lossy(patch.hunk(hunk).ok()?.0.header()).into_owned();
+            for line in 0..patch.num_lines_in_hunk(hunk).ok()? {
+                let line = patch.line_in_hunk(hunk, line).ok()?;
+                if matches!(line.origin(), '+' | '-' | ' ') {
+                    text.push(line.origin());
+                    text += &String::from_utf8_lossy(line.content());
+                }
+            }
+            Some(text)
+        })
+        .collect();
+    (!hunks.is_empty()).then(|| hunks.concat())
+}
+
 fn open(root: &Path) -> Result<Repository, String> {
     if !root.is_dir() {
         return Err("The project folder can't be reached.".into());

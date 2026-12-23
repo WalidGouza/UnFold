@@ -12,6 +12,7 @@ use std::{
         Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use ignore::{
@@ -22,6 +23,7 @@ use serde::Serialize;
 
 use crate::{
     error::{AppError, Result},
+    extract::{Source, sources},
     identify::{Identity, identify},
     library::Library,
 };
@@ -29,7 +31,9 @@ use crate::{
 const MAX_ENTRIES: usize = 10_000;
 const MAX_LEVELS: usize = 20;
 /// For ignore rules and package files, which are far smaller.
-const MAX_BYTES: u64 = 1_000_000;
+pub(crate) const MAX_BYTES: u64 = 1_000_000;
+
+const READ_WAIT: Duration = Duration::from_secs(60);
 
 /// In one folder, a later file wins over an earlier one.
 const RULE_FILES: [&str; 2] = [".gitignore", ".unfoldignore"];
@@ -87,6 +91,8 @@ pub struct Inventory {
     pub partial: Vec<String>,
     /// What the included names suggest.
     pub identity: Identity,
+    /// Which files can be read, if the user agrees.
+    pub sources: Vec<Source>,
 }
 
 /// The rules of one file, for everything below its folder.
@@ -118,17 +124,17 @@ fn rules<'a>(lines: impl Iterator<Item = &'a str>) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-fn read_text(file: File) -> io::Result<String> {
+fn read_bytes(file: File, most: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
 }
 
-/// The text of one file, if a list of the folder would include it right now.
-fn read_one(root: &Path, path: &str) -> std::result::Result<String, &'static str> {
+/// One file, if a list of the folder would include it right now.
+fn read_one(root: &Path, path: &str, most: u64) -> std::result::Result<Vec<u8>, &'static str> {
     const LEFT_OUT: &str = "It’s no longer in the list";
     let listed = scan(root, path, MAX_LEVELS, &AtomicBool::new(false), |_| {});
     let listed = listed.map_err(|_| LEFT_OUT)?;
@@ -139,10 +145,10 @@ fn read_one(root: &Path, path: &str) -> std::result::Result<String, &'static str
     let read = handle::root(root).and_then(|real| {
         let real = real.ok_or(io::ErrorKind::NotFound)?;
         // Windows' own separator, so the path compares equal to the real one.
-        read_text(handle::open(&real.join(path.replace('/', "\\")))?)
+        read_bytes(handle::open(&real.join(path.replace('/', "\\")))?, most)
     });
     read.map_err(|error| match error.kind() {
-        io::ErrorKind::FileTooLarge => "It’s larger than 1 MB",
+        io::ErrorKind::FileTooLarge => "It’s too large for this level",
         _ => unreadable(&error),
     })
 }
@@ -160,7 +166,7 @@ fn read_rules(folder: &Pending) -> io::Result<Vec<Rc<Rules>>> {
         if file.metadata()?.is_dir() {
             continue;
         }
-        let text = read_text(file)?;
+        let text = String::from_utf8_lossy(&read_bytes(file, MAX_BYTES)?).into_owned();
         all.push(Rc::new(Rules {
             prefix: folder.relative.len(),
             file: format!("{}{name}", folder.relative),
@@ -325,6 +331,7 @@ fn scan(
     }
     Ok(Inventory {
         identity: identify(&entries),
+        sources: sources(&entries),
         entries,
         partial,
     })
@@ -341,12 +348,7 @@ impl Library {
         progress: impl FnMut(usize) + Send + 'static,
     ) -> Result<Inventory> {
         let root = self.shown_root(project_id, shown).await?;
-        let stop = Arc::new(AtomicBool::new(false));
-        {
-            // Its own block: a lock can't be held while waiting below.
-            let mut running = self.stop_inventory.lock().expect("no panic while held");
-            std::mem::replace(&mut *running, stop.clone()).store(true, Ordering::Relaxed);
-        }
+        let stop = self.begin();
         tokio::task::spawn_blocking(move || {
             scan(Path::new(&root), &scope, MAX_ENTRIES, &stop, progress)
         })
@@ -354,23 +356,46 @@ impl Library {
         .map_err(|_| AppError::Invalid("The listing stopped unexpectedly. Try again."))?
     }
 
-    /// Calling this is the user's consent to read exactly these files, once.
-    pub(crate) async fn read_included(
+    /// The flag that stops this work. It also stops the work before it.
+    fn begin(&self) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut running = self.stop_inventory.lock().expect("no panic while held");
+        std::mem::replace(&mut *running, stop.clone()).store(true, Ordering::Relaxed);
+        stop
+    }
+
+    /// Calling this is the user's consent to read exactly these files, once. `each` gets one file
+    /// at a time, so they are never all in memory.
+    pub(crate) async fn read_included<T: Send + 'static>(
         &self,
         project_id: i64,
         shown: &str,
         paths: Vec<String>,
-    ) -> Result<Vec<(String, std::result::Result<String, &'static str>)>> {
-        let root = self.shown_root(project_id, shown).await?;
-        tokio::task::spawn_blocking(move || {
+        most: u64,
+        mut each: impl FnMut(&Path, String, std::result::Result<Vec<u8>, &'static str>) -> T
+        + Send
+        + 'static,
+    ) -> Result<Vec<T>> {
+        let root = PathBuf::from(self.shown_root(project_id, shown).await?);
+        let stop = self.begin();
+        let reading = tokio::task::spawn_blocking(move || {
             let read = |path: String| {
-                let text = read_one(Path::new(&root), &path);
-                (path, text)
+                if stop.load(Ordering::Relaxed) {
+                    return Err(AppError::Cancelled);
+                }
+                let bytes = read_one(&root, &path, most);
+                Ok(each(&root, path, bytes))
             };
             paths.into_iter().map(read).collect()
-        })
-        .await
-        .map_err(|_| AppError::Invalid("The reading stopped unexpectedly. Try again."))
+        });
+        // A thread can't be killed, so a stuck one is left behind and its answer dropped.
+        tokio::time::timeout(READ_WAIT, reading)
+            .await
+            .map_err(|_| {
+                self.stop_inventory();
+                AppError::Invalid("Reading took too long. Choose fewer files.")
+            })?
+            .map_err(|_| AppError::Invalid("The reading stopped unexpectedly. Try again."))?
     }
 
     /// The project folder, if it is still the one the window named when the user agreed.

@@ -174,7 +174,19 @@ export type FolderEntry = {
   reason: string;
 };
 /** `partial` says why this isn't the whole folder. */
-export type Inventory = { entries: FolderEntry[]; partial: string[]; identity: Identity };
+export type Inventory = { entries: FolderEntry[]; partial: string[]; identity: Identity; sources: Source[] };
+/** How much the user agrees to read. Each level includes the ones before. */
+export type Level = "quick" | "standard" | "deep";
+/** `level` suggests the file from that level on. `needs` is the first level that allows its size. */
+export type Source = { path: string; size: number; level: Level | null; needs: Level; why: string; readable: boolean };
+/** Likely secrets are already hidden. `place` says where in the file, as in `lines 3–18`. */
+export type SourceDocument = {
+  path: string;
+  excerpts: { place: string; text: string; cut: boolean }[];
+  omitted: number;
+  hidden: number;
+  problem: string | null;
+};
 /** Suggested from included names only. `manifests` can be read for dependencies, if the user agrees. */
 export type Identity = {
   types: { type: ProjectType; likely: boolean; reason: string; evidence: string[]; total: number }[];
@@ -338,6 +350,9 @@ export const api = {
   /** Only the files the user ticked. */
   readManifests: (projectId: number, root: string, paths: string[]) =>
     invoke<Manifest[]>("read_manifests", { projectId, root, paths }),
+  /** Excerpts of only the files the user ticked. `stopListing` stops it. */
+  previewSources: (projectId: number, root: string, paths: string[], level: Level) =>
+    invoke<SourceDocument[]>("preview_sources", { projectId, root, paths, level }),
   /** An empty list removes the correction. */
   setProjectTypes: (projectId: number, types: ProjectType[]) => invoke<void>("set_project_types", { projectId, types }),
   listTemplates: () => invoke<Template[]>("list_templates"),

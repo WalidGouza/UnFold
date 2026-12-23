@@ -1,22 +1,12 @@
 import { File, Folder, FolderSearch, Link2, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Excerpts } from "./Excerpts";
 import { Correction, ProjectIdentity } from "./ProjectType";
 import { type Inventory, type ProjectType, api, toAppError } from "./api";
-import { Field, Time } from "./ui";
+import { Field, Time, size } from "./ui";
 
 const icons = { file: File, folder: Folder, link: Link2 };
 const PAGE = 200;
-
-function size(bytes: number) {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
-  let n = bytes;
-  let unit = 0;
-  while (n >= 1000 && unit < units.length - 1) {
-    n /= 1000;
-    unit++;
-  }
-  return n.toLocaleString(undefined, { style: "unit", unit: units[unit], unitDisplay: "narrow", maximumFractionDigits: n < 10 ? 1 : 0 });
-}
 
 type Props = {
   projectId: number;
@@ -183,6 +173,9 @@ export function FolderInventory({ projectId, root, types, onTypes, onClose }: Pr
             identity={inventory.identity}
             corrected={types.length > 0}
           />
+          {inventory.sources.length > 0 && (
+            <Excerpts key={`read-${lists}`} projectId={projectId} root={root} sources={inventory.sources} />
+          )}
           <div className="flex" role="group" aria-label="Entries shown">
             {[true, false].map((value) => (
               <button

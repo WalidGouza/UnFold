@@ -485,6 +485,30 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .identity .git-items { overflow-x:hidden; }
 .identity details[open] { flex-basis:100%; }
 
+/* Choosing files, then reviewing what was taken from them. */
+.excerpts { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.inventory form.excerpts { align-items:start; }
+.excerpts > button { justify-self:start; }
+.excerpts :is(h3,h4) { margin:0; }
+.excerpts h3 { margin-top:6px; }
+.excerpts h3:focus { outline:none; }
+.excerpts fieldset { min-width:0; margin:0; }
+.excerpts fieldset { border:0; padding:0; }
+.excerpts .files > .git-items { max-height:300px; overflow-x:hidden; }
+.excerpts .choices { flex-wrap:wrap; }
+.excerpts .choices legend { padding:0 0 7px; }
+.excerpts .choices label { flex:0 1 auto; }
+.excerpts .choices input { width:auto; accent-color:var(--accent); }
+.excerpts li small { overflow-wrap:anywhere; }
+.excerpts li:has(input:disabled) { color:var(--sub); }
+.excerpts details { display:block; margin:8px 0 0; padding:0; }
+.excerpts details label:has(> input:not([type=checkbox])) { max-width:320px; margin:10px 0; }
+.excerpts .file { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; padding:14px; border:1px solid var(--line); border-radius:16px; }
+.excerpts .file label { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; cursor:pointer; }
+.excerpts .file input { width:17px; height:17px; flex:none; accent-color:var(--accent); }
+.excerpts pre { margin:7px 0 0; padding:11px 13px; max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; border-radius:12px; background:var(--fill); font-size:13px; }
+.excerpts .out pre { opacity:.45; }
+
 /* Briefing belongs to the workspace, without a focus trap. */
 .hero .catch-action, .briefing {
   border-color:color-mix(in srgb,var(--accent) 26%,var(--edge));

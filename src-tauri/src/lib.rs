@@ -1,5 +1,6 @@
 mod changes;
 mod error;
+mod extract;
 mod identify;
 mod inventory;
 mod launch;
@@ -18,6 +19,7 @@ use std::{
 };
 
 use error::Result;
+use extract::{Document, Level};
 use identify::Manifest;
 use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
@@ -136,6 +138,20 @@ async fn read_manifests(
     paths: Vec<String>,
 ) -> Result<Vec<Manifest>> {
     library.read_manifests(project_id, &root, paths).await
+}
+
+/// Reads excerpts of the files the user ticked, for review. Kept only by the window.
+#[tauri::command]
+async fn preview_sources(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    paths: Vec<String>,
+    level: Level,
+) -> Result<Vec<Document>> {
+    library
+        .preview_sources(project_id, &root, paths, level)
+        .await
 }
 
 #[tauri::command]
@@ -611,6 +627,7 @@ pub fn run() {
             list_folder,
             stop_listing,
             read_manifests,
+            preview_sources,
             set_project_types,
             has_groq_key,
             save_groq_key,

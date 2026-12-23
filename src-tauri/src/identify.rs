@@ -8,7 +8,7 @@ use sqlx::QueryBuilder;
 
 use crate::{
     error::{AppError, Result},
-    inventory::{Entry, Kind},
+    inventory::{Entry, Kind, MAX_BYTES},
     library::Library,
 };
 
@@ -145,7 +145,7 @@ fn tool(name: &str) -> Option<(&'static str, bool)> {
 }
 
 /// The files UnFold can read for declared dependencies.
-fn is_manifest(path: &str) -> bool {
+pub(crate) fn is_manifest(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     matches!(
         name.as_str(),
@@ -381,7 +381,7 @@ fn python_name(requirement: &str) -> Option<&str> {
 }
 
 /// The dependency names of one package file, and nothing else in it. `None` when it isn't valid.
-fn declared(path: &str, text: &str) -> Option<BTreeSet<String>> {
+pub(crate) fn declared(path: &str, text: &str) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     if path.to_lowercase().ends_with("package.json") {
         let json: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -484,11 +484,11 @@ impl Library {
         if paths.len() > MAX_MANIFESTS || !paths.iter().all(|path| is_manifest(path)) {
             return Err(AppError::Invalid("UnFold can’t read these files."));
         }
-        let texts = self.read_included(project_id, shown, paths).await?;
-        Ok(texts
-            .into_iter()
-            .map(|(path, text)| parse(path, text))
-            .collect())
+        self.read_included(project_id, shown, paths, MAX_BYTES, |_, path, bytes| {
+            let text = bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            parse(path, text)
+        })
+        .await
     }
 
     /// Replaces the user's correction. An empty one goes back to the suggestions.

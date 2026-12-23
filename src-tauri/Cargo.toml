@@ -8,10 +8,16 @@ name = "unfold_lib"
 
 [dependencies]
 git2 = { version = "0.20.4", default-features = false, features = ["vendored-libgit2"] }
+# Office files: XML in a ZIP. Neither runs macros nor fetches anything.
+quick-xml = "0.42.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+regex = "1.13.2"
 # TLS is Windows' own, for Groq. The local model runtime uses plain HTTP on this machine.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
 # Gitignore rules, as ripgrep reads them. Only the matcher is used, never its folder walk.
 ignore = "0.4.35"
+# Text of PDF files. Its limits on decompression are what makes a hostile file safe to open.
+lopdf = { version = "0.48.0", default-features = false }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
