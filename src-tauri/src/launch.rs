@@ -555,7 +555,7 @@ impl Library {
         let plan = self.plan(&root, project_id, profile_id, selected).await?;
         let Some((profile, checks)) = plan else {
             self.platform.open_folder(&root)?;
-            self.touch(project_id).await?;
+            self.start_session(project_id, &root).await?;
             return Ok(Vec::new());
         };
         let blocked = checks.iter().any(|(item, _)| item.state == State::Blocked);
@@ -572,7 +572,7 @@ impl Library {
         self.record(project_id, &profile.name, &items, false)
             .await?;
         if items.iter().any(|item| item.state == State::Requested) {
-            self.touch(project_id).await?;
+            self.start_session(project_id, &root).await?;
         }
         Ok(items)
     }

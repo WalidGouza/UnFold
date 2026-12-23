@@ -61,7 +61,7 @@ type Props = {
   provider: Provider;
   model: string | null;
   /** Without a checkpoint, the draft starts from the latest values. */
-  onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
+  onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean, suggest: boolean) => void;
 };
 
 export function Workspace(props: Props) {
@@ -151,7 +151,8 @@ export function Workspace(props: Props) {
 
   const pinnedDecisions = checkpoints.filter(({ decisionPinned }) => decisionPinned);
   const decisions = pinnedDecisions.length ? pinnedDecisions : checkpoints.filter(({ decision }) => decision).slice(0, 1);
-  const wrapUp = (checkpoint?: Checkpoint) => props.onWrapUp(checkpoint, pinnedDecisions.length > 0);
+  const wrapUp = (checkpoint?: Checkpoint, suggest = false) =>
+    props.onWrapUp(checkpoint, pinnedDecisions.length > 0, suggest);
   const needle = historyText.trim().toLowerCase();
   const history = checkpoints.filter(
     ({ progress, nextStep, decision }) =>
@@ -277,6 +278,12 @@ export function Workspace(props: Props) {
               <button onClick={() => onView("workspace")}>
                 <ChevronLeft />
                 Back to Workspace
+              </button>
+            )}
+            {view !== "workspace" && model && (
+              <button onClick={() => wrapUp(undefined, true)}>
+                <Sparkles />
+                Suggest checkpoint
               </button>
             )}
           </>

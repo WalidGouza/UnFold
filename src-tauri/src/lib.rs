@@ -252,6 +252,15 @@ async fn git_history(library: State<'_, Library>, project_id: i64) -> Result<Git
     library.git_history(project_id).await
 }
 
+/// Reads only, when the user asks for a checkpoint suggestion.
+#[tauri::command]
+async fn checkpoint_evidence(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<changes::Evidence> {
+    library.checkpoint_evidence(project_id).await
+}
+
 #[tauri::command]
 fn stop_recap(library: State<'_, Library>) {
     library.stop_recap();
@@ -717,6 +726,7 @@ pub fn run() {
             create_project,
             catch_me_up,
             git_history,
+            checkpoint_evidence,
             list_folder,
             stop_listing,
             read_manifests,

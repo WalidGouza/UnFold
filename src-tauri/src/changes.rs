@@ -3,6 +3,7 @@
 //! Also the Git state saved with a checkpoint, once the user turned that on.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -14,7 +15,8 @@ use crate::{
     error::{AppError, Result},
     launch::locate,
     library::{Library, now_ms},
-    repository::{self, Baseline, Change, Since, Snapshot},
+    recap::Commit,
+    repository::{self, Baseline, Change, Relation, SeenChange, Since, Snapshot},
 };
 
 /// How long saving a checkpoint waits for Git.
@@ -42,6 +44,58 @@ struct SavedSnapshot {
     head: Option<String>,
     total: Option<i64>,
     changes: Option<Json<Vec<Change>>>,
+}
+
+impl SavedSnapshot {
+    /// What to compare with, or why nothing can be.
+    fn baseline(self, root: &str) -> std::result::Result<Baseline, String> {
+        if let Some(problem) = self.problem {
+            return Err(format!(
+                "Git couldn't be read at this checkpoint. {problem}"
+            ));
+        }
+        if self.root_path != root {
+            return Err(
+                "The project's folder has changed. Save a new checkpoint to compare from.".into(),
+            );
+        }
+        Ok(Baseline {
+            common_dir: self.common_dir.unwrap_or_default(),
+            branch: self.branch,
+            head: self.head,
+            total: self.total.unwrap_or_default(),
+            changes: self.changes.map(|json| json.0).unwrap_or_default(),
+        })
+    }
+}
+
+/// The moment today's repository is compared with.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Start {
+    /// The last Resume, or else the latest checkpoint.
+    pub session: bool,
+    pub at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenCommit {
+    #[serde(flatten)]
+    pub commit: Commit,
+    /// Made after `since`. It doesn't say by whom.
+    pub is_new: bool,
+}
+
+/// What the repository can add to a checkpoint draft.
+#[derive(Debug, Serialize)]
+pub struct Evidence {
+    pub branch: Option<String>,
+    pub commits: Vec<SeenCommit>,
+    pub changes: Vec<SeenChange>,
+    pub total: usize,
+    /// `None` when nothing tells old from new. `why` then says so.
+    pub since: Option<Start>,
+    pub why: Option<String>,
 }
 
 /// What reading one file's metadata found.
@@ -113,9 +167,179 @@ impl Library {
             .bind(project_id)
             .execute(&mut *tx)
             .await?;
+            sqlx::query("DELETE FROM sessions WHERE project_id = ?")
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Counts a resume as activity, and keeps the Git state it started from if the user agreed.
+    pub(crate) async fn start_session(&self, project_id: i64, root: &Path) -> Result<()> {
+        self.touch(project_id).await?;
+        let root = root.to_string_lossy();
+        let Some(read) = self.snapshot(project_id, &root).await? else {
+            return Ok(());
+        };
+        // An older start would claim more is new than this session made.
+        sqlx::query("DELETE FROM sessions WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        // The project is already open, so a failure here only leaves out the comparison.
+        let Ok(now) = read else { return Ok(()) };
+        sqlx::query(
+            "INSERT INTO sessions (project_id, root_path, started_at, common_dir, branch, head, total, changes)
+             SELECT id, root_path, ?, ?, ?, ?, ?, ? FROM projects
+             WHERE id = ? AND git_snapshots AND root_path = ?",
+        )
+        .bind(now_ms())
+        .bind(&now.common_dir)
+        .bind(&now.report.branch)
+        .bind(&now.head)
+        .bind(now.report.total as i64)
+        .bind(Json(&now.report.changes))
+        .bind(project_id)
+        .bind(&*root)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// The last Resume or the latest checkpoint, whichever came later, or why neither can serve.
+    async fn latest_start(
+        &self,
+        project_id: i64,
+        root: &str,
+    ) -> Result<std::result::Result<(Start, Baseline), String>> {
+        let on: bool = sqlx::query_scalar("SELECT git_snapshots FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(&self.db)
+            .await?;
+        if !on {
+            return Ok(Err(
+                "UnFold doesn't remember this project's Git state, so it can't tell what is new."
+                    .into(),
+            ));
+        }
+        let checkpoint: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT id, created_at FROM checkpoints WHERE project_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.db)
+        .await?;
+        let started: Option<i64> =
+            sqlx::query_scalar("SELECT started_at FROM sessions WHERE project_id = ?")
+                .bind(project_id)
+                .fetch_optional(&self.db)
+                .await?;
+        let (start, saved): (_, Option<SavedSnapshot>) = match (started, checkpoint) {
+            (Some(at), last) if last.is_none_or(|(_, saved_at)| at > saved_at) => (
+                Start { session: true, at },
+                sqlx::query_as(
+                    "SELECT root_path, NULL AS problem, common_dir, branch, head, total, changes
+                     FROM sessions WHERE project_id = ?",
+                )
+                .bind(project_id)
+                .fetch_optional(&self.db)
+                .await?,
+            ),
+            (_, Some((id, at))) => (
+                Start { session: false, at },
+                sqlx::query_as(
+                    "SELECT root_path, problem, common_dir, branch, head, total, changes
+                     FROM git_snapshots WHERE checkpoint_id = ?",
+                )
+                .bind(id)
+                .fetch_optional(&self.db)
+                .await?,
+            ),
+            _ => {
+                return Ok(Err(
+                    "There is no earlier Git state to compare with yet.".into()
+                ));
+            }
+        };
+        Ok(match saved {
+            Some(saved) => saved.baseline(root).map(|baseline| (start, baseline)),
+            None => Err("No Git state was saved with your last checkpoint.".into()),
+        })
+    }
+
+    /// Recent commits and uncommitted paths for a checkpoint draft, with what is new marked.
+    /// Reads only, when the user asks for a suggestion.
+    pub async fn checkpoint_evidence(&self, project_id: i64) -> Result<Evidence> {
+        let root = self.analysis_root(project_id).await?;
+        let history = self.git_history(project_id).await?;
+        let mut newer = HashSet::new();
+        let (mut since, mut why) = (None, None);
+        let (changes, total) = match self.latest_start(project_id, &root).await? {
+            Ok((start, baseline)) => {
+                let (found, ids) = bounded(COMPARE_WAIT, move || {
+                    repository::newer(Path::new(&root), &baseline)
+                })
+                .await
+                .map_err(AppError::Git)?;
+                match found.relation {
+                    Relation::Same | Relation::Ahead => since = Some(start),
+                    Relation::Unavailable { reason } => why = Some(reason.into()),
+                    Relation::Behind | Relation::Diverged => {
+                        why = Some("The branch moved to other commits since, so UnFold can't tell what is new.".into());
+                    }
+                }
+                newer = ids;
+                (found.changes, found.total)
+            }
+            Err(reason) => {
+                why = Some(reason);
+                let report = bounded(COMPARE_WAIT, move || repository::inspect(Path::new(&root)))
+                    .await
+                    .map_err(AppError::Git)?;
+                let seen = |change| SeenChange {
+                    already: false,
+                    change,
+                };
+                (report.changes.into_iter().map(seen).collect(), report.total)
+            }
+        };
+        let commits = history
+            .commits
+            .into_iter()
+            .map(|commit| SeenCommit {
+                is_new: newer.iter().any(|id| id.starts_with(&commit.id)),
+                commit,
+            })
+            .collect();
+        Ok(Evidence {
+            branch: history.branch,
+            commits,
+            changes,
+            total,
+            since,
+            why,
+        })
+    }
+
+    /// The uncommitted paths the user ticked, read again. Refused when one is gone.
+    pub(crate) async fn picked_changes(
+        &self,
+        project_id: i64,
+        paths: &[String],
+    ) -> Result<Vec<Change>> {
+        let root = PathBuf::from(self.analysis_root(project_id).await?);
+        let report = bounded(COMPARE_WAIT, move || repository::inspect(&root))
+            .await
+            .map_err(AppError::Git)?;
+        let mut found = report.changes;
+        found.retain(|change| paths.contains(&change.path));
+        if found.len() != paths.len() {
+            return Err(AppError::Invalid(
+                "The changed files are different now. Read Git again.",
+            ));
+        }
+        Ok(found)
     }
 
     /// Reads Git before a checkpoint is saved, or nothing without consent. A failure is kept as
@@ -151,27 +375,9 @@ impl Library {
         .bind(project_id)
         .fetch_optional(&self.db)
         .await?;
-        let refused = |reason: &str| Err(AppError::Git(reason.into()));
-        let Some(saved) = saved else {
-            return refused("No Git state was saved with this checkpoint.");
-        };
-        if let Some(problem) = saved.problem {
-            return refused(&format!(
-                "Git couldn't be read at this checkpoint. {problem}"
-            ));
-        }
-        if saved.root_path != root {
-            return refused(
-                "The project's folder has changed. Save a new checkpoint to compare from.",
-            );
-        }
-        let baseline = Baseline {
-            common_dir: saved.common_dir.unwrap_or_default(),
-            branch: saved.branch,
-            head: saved.head,
-            total: saved.total.unwrap_or_default(),
-            changes: saved.changes.map(|json| json.0).unwrap_or_default(),
-        };
+        let saved = saved
+            .ok_or_else(|| AppError::Git("No Git state was saved with this checkpoint.".into()))?;
+        let baseline = saved.baseline(&root).map_err(AppError::Git)?;
         bounded(COMPARE_WAIT, move || {
             repository::since(Path::new(&root), &baseline)
         })
@@ -822,5 +1028,68 @@ mod tests {
         assert!(project.track_changes && !project.git_snapshots);
         assert_eq!(project.next_step.as_deref(), Some("Draft"));
         assert!(states(&library, 8).await[0].is_none());
+    }
+
+    #[tokio::test]
+    async fn m7_a_resume_starts_a_session_that_tells_new_work_apart() {
+        let dir = TempDir::new().unwrap();
+        let library = open(&dir, &FakePlatform::default()).await;
+        let root = folder(&dir, "project");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["commit", "--allow-empty", "-m", "One"]);
+        fs::write(root.join("old.txt"), "x").unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        let resume = || library.resume(id, None, None, false);
+        let new = |evidence: &Evidence| -> Vec<String> {
+            let commits = evidence.commits.iter().filter(|c| c.is_new);
+            let changes = evidence.changes.iter().filter(|c| !c.already);
+            commits
+                .map(|c| c.commit.subject.clone())
+                .chain(changes.map(|c| c.change.path.clone()))
+                .collect()
+        };
+
+        // Without the user's yes, a resume records nothing and nothing is claimed to be new.
+        resume().await.unwrap();
+        let evidence = library.checkpoint_evidence(id).await.unwrap();
+        assert!(evidence.since.is_none() && evidence.why.is_some());
+        assert!(evidence.commits.iter().all(|c| !c.is_new));
+
+        library.set_git_snapshots(id, true).await.unwrap();
+        save(&library, id, "Note").await.unwrap();
+        git(&root, &["commit", "--allow-empty", "-m", "Two"]);
+        let evidence = library.checkpoint_evidence(id).await.unwrap();
+        assert!(!evidence.since.as_ref().unwrap().session);
+        assert_eq!(new(&evidence), ["Two"]);
+
+        // The session starts later than the checkpoint, and leaves it alone.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        resume().await.unwrap();
+        git(&root, &["commit", "--allow-empty", "-m", "Three"]);
+        fs::write(root.join("new.txt"), "x").unwrap();
+        let evidence = library.checkpoint_evidence(id).await.unwrap();
+        assert!(evidence.since.as_ref().unwrap().session);
+        assert_eq!(new(&evidence), ["Three", "new.txt"]);
+        assert_eq!(evidence.commits.len(), 3);
+        let last = library.checkpoints(id).await.unwrap()[0].id;
+        assert_eq!(library.since_checkpoint(id, last).await.unwrap().ahead, 2);
+
+        // Rewritten history: the reason is given, and nothing is called new.
+        git(&root, &["reset", "--hard", "HEAD~2"]);
+        let evidence = library.checkpoint_evidence(id).await.unwrap();
+        assert!(evidence.since.is_none() && evidence.why.is_some());
+
+        // Taking consent back forgets the session.
+        library.set_git_snapshots(id, false).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+            .fetch_one(&library.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+        library.set_analysis(id, false).await.unwrap();
+        assert!(library.checkpoint_evidence(id).await.is_err());
     }
 }

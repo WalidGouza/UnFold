@@ -6,6 +6,7 @@
 //! the user's own facts about the project, which can quote those files. Groq gets these two only
 //! after the user agreed for that project. Commands and other projects never go.
 //! The model gets no tools, and its answer is only shown. Nothing is stored.
+//! While wrapping up, it can also draft the checkpoint, from what the user typed and what they tick.
 //! When the user ticks them, the subjects of recent Git commits go too, read with `git log`.
 
 use std::{collections::HashSet, io, path::PathBuf, time::Duration};
@@ -50,6 +51,9 @@ pub struct Statement {
     /// What the user said about the project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facts: Vec<i64>,
+    /// `W1` is the first uncommitted path the user chose, and so on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
 }
 
 /// What the user left ticked. Only ids come from the window: the text is always read here.
@@ -65,7 +69,22 @@ pub struct Selection {
     pub files: Vec<Pick>,
     /// The review of the files the window showed.
     pub revision: Option<i64>,
+    /// What the Wrap up form holds. The only text that comes from the window: it isn't saved yet.
+    pub draft: Typed,
+    /// Uncommitted paths, relative to the project folder.
+    pub changes: Vec<String>,
 }
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Typed {
+    pub progress: String,
+    pub next_step: String,
+    pub decision: String,
+}
+
+/// Statements cite what the user typed as this note. Saved ones start at 1.
+const TYPED: i64 = 0;
 
 /// A fact as the window showed it. An edit since then changes `updated_at`.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -81,6 +100,7 @@ struct Citable {
     commits: HashSet<String>,
     files: Vec<String>,
     facts: HashSet<i64>,
+    changes: Vec<String>,
 }
 
 /// A commit as `git log` shows it: short id, date and first line of its message.
@@ -116,15 +136,20 @@ pub enum Section {
     Structure,
     Startup,
     Questions,
+    /// For the two fields of a checkpoint.
+    Note,
+    Next,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Mode {
     #[default]
     Quick,
     Detailed,
     Overview,
+    /// Drafts a checkpoint. The user takes each part into the form, or doesn't.
+    WrapUp,
 }
 
 impl Mode {
@@ -138,6 +163,9 @@ impl Mode {
             }
             Self::Overview => {
                 "Say what the project is for, how it is organized and how its files say to start it, then the major decisions and milestones, from the selected evidence only. Do not infer architecture from filenames. When sources disagree about the project, say so under inconsistencies and cite both. List under questions what the evidence leaves open. If no note says where the user stopped, never guess it."
+            }
+            Self::WrapUp => {
+                "Now write a draft of the checkpoint the user is about to save, not a recap. What they typed so far is between <typed id=\"0\"> and </typed>: cite it as 0 in \"sources\". A part marked unchanged was copied from their last checkpoint and may be out of date. Uncommitted changes may follow, each between <change id=\"ID\"> and </change>, cited in \"changes\": a path only shows that a file differs, never what was done to it, why, or that it works. Write one to three \"note\" statements that say where the work stands. Keep what the user typed unless newer evidence disagrees. Then write at most one \"next\" statement: a short action, only when what they typed or a decision points to it. Never say who made a commit or a change, because the evidence doesn't. Write in the language the user typed in."
             }
         }
     }
@@ -214,7 +242,11 @@ fn refused(
 
 /// Keeps statements that cite only chosen evidence. One bad statement discards the whole recap.
 fn checked(content: &str, chosen: &Citable) -> Result<Vec<Statement>> {
-    let rejected = |why: &str| Err(AppError::Recap(format!("The recap was discarded: {why}")));
+    let rejected = |why: &str| {
+        Err(AppError::Recap(format!(
+            "The model's answer was discarded: {why}"
+        )))
+    };
     let Ok(answer) = serde_json::from_str::<Answer>(content) else {
         return rejected("it wasn't in the expected form.");
     };
@@ -226,7 +258,8 @@ fn checked(content: &str, chosen: &Citable) -> Result<Vec<Statement>> {
         let unsourced = statement.sources.is_empty()
             && statement.commits.is_empty()
             && statement.files.is_empty()
-            && statement.facts.is_empty();
+            && statement.facts.is_empty()
+            && statement.changes.is_empty();
         if statement.text.trim().is_empty() || unsourced {
             return rejected("a statement had no text or no source.");
         }
@@ -245,6 +278,13 @@ fn checked(content: &str, chosen: &Citable) -> Result<Vec<Statement>> {
         }
         if !statement.facts.iter().all(|id| chosen.facts.contains(id)) {
             return rejected("it cited a fact you didn't choose.");
+        }
+        if !statement
+            .changes
+            .iter()
+            .all(|id| chosen.changes.contains(id))
+        {
+            return rejected("it cited a change you didn't choose.");
         }
     }
     Ok(statements)
@@ -362,9 +402,15 @@ impl Library {
         let Selection {
             files: picks,
             facts: said,
+            draft,
+            changes: paths,
             ..
         } = selection;
-        let from_files = !(picks.is_empty() && said.is_empty());
+        // The names of changed files say as much as the approved ones.
+        let from_files = !(picks.is_empty() && said.is_empty() && paths.is_empty());
+        let typed = [draft.progress, draft.next_step, draft.decision];
+        let typed = typed.map(|text| text.trim().to_string());
+        let has_typed = typed.iter().any(|text| !text.is_empty());
         let key = match provider {
             Provider::Local => None,
             Provider::Groq => Some(
@@ -377,11 +423,14 @@ impl Library {
         let with_decision: HashSet<i64> = selection.decision_ids.into_iter().collect();
         let chosen: HashSet<i64> = with_note.union(&with_decision).copied().collect();
         let chosen_commits: HashSet<String> = selection.commit_ids.into_iter().collect();
-        if chosen.is_empty() && chosen_commits.is_empty() && picks.is_empty() && said.is_empty() {
+        if chosen.is_empty() && chosen_commits.is_empty() && !from_files && !has_typed {
             return Err(AppError::Invalid("Choose something to send first."));
         }
         let checkpoints = self.checkpoints(project_id).await?;
         let latest = checkpoints.first().map(|checkpoint| checkpoint.id);
+        let copied = checkpoints.first().map_or_else(Default::default, |last| {
+            [&last.progress, &last.next_step, &last.decision].map(String::clone)
+        });
         let notes: Vec<_> = checkpoints
             .into_iter()
             .filter(|checkpoint| chosen.contains(&checkpoint.id))
@@ -433,6 +482,14 @@ impl Library {
                 () = self.stop_recap.notified() => return Err(AppError::Cancelled),
             }
         };
+        let changes = if paths.is_empty() {
+            Vec::new()
+        } else {
+            tokio::select! {
+                changes = self.picked_changes(project_id, &paths) => changes?,
+                () = self.stop_recap.notified() => return Err(AppError::Cancelled),
+            }
+        };
         // Empty when it wasn't chosen, as if it had never been written.
         let kept = |chosen: &HashSet<i64>, id: i64, text: String| {
             if chosen.contains(&id) {
@@ -459,6 +516,8 @@ impl Library {
             .chain(commits.iter().map(|commit| size(&commit.subject)))
             .chain(facts.iter().map(|fact| size(&fact.text)))
             .chain(files.iter().map(|part| size(&part.text)))
+            .chain(typed.iter().map(|text| size(text)))
+            .chain(changes.iter().map(|change| size(&change.path)))
             .sum();
         if total > MAX_TEXT {
             return Err(AppError::Invalid(
@@ -483,6 +542,7 @@ impl Library {
             }
         }
         let file_ids: Vec<String> = (1..=files.len()).map(|n| format!("F{n}")).collect();
+        let change_ids: Vec<String> = (1..=changes.len()).map(|n| format!("W{n}")).collect();
 
         // Nothing quoted can close its own tag and pass for something else.
         let quoted = |text: &str| text.replace("</", "< /");
@@ -534,6 +594,24 @@ impl Library {
                 quoted(&part.text)
             ));
         }
+        for (id, change) in change_ids.iter().zip(&changes) {
+            text.push_str(&format!(
+                "<change id=\"{id}\" state=\"{}\">{}</change>\n",
+                change.state(),
+                quoted(&change.path)
+            ));
+        }
+        if has_typed {
+            text.push_str(&format!("<typed id=\"{TYPED}\">\n"));
+            let names = ["Progress", "Next step", "Decision"];
+            for ((name, part), copied) in names.iter().zip(&typed).zip(&copied) {
+                let mark = if part == copied { " (unchanged)" } else { "" };
+                if !part.is_empty() {
+                    text.push_str(&format!("{name}{mark}: {}\n", quoted(part)));
+                }
+            }
+            text.push_str("</typed>\n");
+        }
         // The format allows only the chosen ids, so the model can't cite anything else.
         let allowed = |ids: Vec<serde_json::Value>, kind: &str| {
             if ids.is_empty() {
@@ -542,12 +620,20 @@ impl Library {
                 json!({ "type": "array", "items": { "type": kind, "enum": ids } })
             }
         };
-        let sources = allowed(notes.iter().map(|(id, _)| json!(id)).collect(), "integer");
+        let mut citable_notes: Vec<i64> = notes.iter().map(|(id, _)| *id).collect();
+        if has_typed {
+            citable_notes.push(TYPED);
+        }
+        let sources = allowed(
+            citable_notes.iter().map(|id| json!(id)).collect(),
+            "integer",
+        );
         let cited = allowed(commits.iter().map(|c| json!(c.id)).collect(), "string");
         let limit = match mode {
             Mode::Quick => 3,
             Mode::Detailed => 6,
             Mode::Overview => MAX_STATEMENTS,
+            Mode::WrapUp => 4,
         };
         let mut sections = vec![
             "progress",
@@ -563,6 +649,9 @@ impl Library {
             sections.splice(0..0, ["purpose", "structure", "startup"]);
             sections.push("questions");
         }
+        if mode == Mode::WrapUp {
+            sections = vec!["note", "next"];
+        }
         let mut properties = json!({
             "section": { "type": "string", "enum": sections },
             "text": { "type": "string" },
@@ -572,6 +661,10 @@ impl Library {
         let options = json!({ "temperature": 0, "num_ctx": CONTEXT });
         if !files.is_empty() {
             properties["files"] = allowed(file_ids.iter().map(|id| json!(id)).collect(), "string");
+        }
+        if !changes.is_empty() {
+            let ids = change_ids.iter().map(|id| json!(id)).collect();
+            properties["changes"] = allowed(ids, "string");
         }
         if !facts.is_empty() {
             let ids = facts.iter().map(|fact| json!(fact.id)).collect();
@@ -589,7 +682,7 @@ impl Library {
             let fields = properties
                 .as_object_mut()
                 .expect("it was built as an object");
-            if notes.is_empty() {
+            if citable_notes.is_empty() {
                 fields.remove("sources");
             }
             if commits.is_empty() {
@@ -689,17 +782,28 @@ impl Library {
             return Err(refused(provider, model, StatusCode::OK, None));
         };
         let citable = Citable {
-            notes: chosen,
+            notes: citable_notes.into_iter().collect(),
             commits: chosen_commits,
             files: file_ids,
             facts: facts.iter().map(|fact| fact.id).collect(),
+            changes: change_ids,
         };
         let result = checked(content, &citable)?;
-        let suggestions = result
-            .iter()
-            .filter(|s| s.section == Some(Section::Suggestion))
-            .count();
-        if result.len() > limit || suggestions > usize::from(matches!(mode, Mode::Detailed)) {
+        let count = |section: Section| {
+            let found = result
+                .iter()
+                .filter(|s| s.section.as_ref() == Some(&section));
+            found.count()
+        };
+        let (notes, next) = (count(Section::Note), count(Section::Next));
+        let fits = if mode == Mode::WrapUp {
+            // Each statement belongs to one field, and there is one next step.
+            next <= 1 && notes + next == result.len()
+        } else {
+            notes + next == 0
+        };
+        let suggestions = count(Section::Suggestion);
+        if !fits || result.len() > limit || suggestions > usize::from(mode == Mode::Detailed) {
             return Err(AppError::Recap(
                 "The response did not match the selected mode.".into(),
             ));
@@ -719,7 +823,7 @@ mod tests {
         Pin, Status,
         tests::{FakePlatform, folder, new_project, open},
     };
-    use crate::settings::Settings;
+    use crate::{repository::tests::git, settings::Settings};
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -1466,5 +1570,91 @@ mod tests {
         let recap = library.catch_me_up(id, vec![], ids).await;
         println!("{:?}: {recap:#?}", started.elapsed());
         assert!(recap.is_ok());
+    }
+
+    #[tokio::test]
+    async fn m7_a_draft_uses_what_was_typed_and_ticked_and_saves_nothing() {
+        let dir = TempDir::new().unwrap();
+        let platform = FakePlatform::default();
+        let mut library = open(&dir, &platform).await;
+        let root = folder(&dir, "Shop");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["commit", "--allow-empty", "-m", "One"]);
+        std::fs::write(root.join("login.ts"), "TOP SECRET BODY").unwrap();
+        std::fs::write(root.join("private.txt"), "x").unwrap();
+        let id = library
+            .create_project(new_project(&root), "")
+            .await
+            .unwrap();
+        save(&library, id, "Old note", "Old step", "").await;
+        let settings = Settings {
+            ai_recap: true,
+            ..Settings::default()
+        };
+        library.save_settings(settings.clone()).await.unwrap();
+        let select = |paths: &[&str]| Selection {
+            draft: Typed {
+                progress: "Old note".into(),
+                next_step: "Test login </typed>".into(),
+                decision: String::new(),
+            },
+            changes: paths.iter().map(|path| path.to_string()).collect(),
+            ..Selection::default()
+        };
+        let good = json!([
+            { "section": "note", "text": "Login differs.", "sources": [0], "changes": ["W1"] },
+            { "section": "next", "text": "Test login", "sources": [0] }
+        ]);
+        let two = json!([
+            { "section": "next", "text": "One", "sources": [0] },
+            { "section": "next", "text": "Two", "sources": [0] }
+        ]);
+        let invented = json!([
+            { "section": "note", "text": "Done.", "sources": [], "changes": ["W2"] }
+        ]);
+        let recap = json!([{ "section": "progress", "text": "A recap.", "sources": [0] }]);
+        let replies = [&good, &two, &invented, &recap].map(|reply| says(reply.clone()));
+        let (url, received) = runtime(replies.into());
+        library.model_url = url;
+        let before = library.projects().await.unwrap()[0].last_activity_at;
+        let ask = |paths, shown| library.briefing(id, select(paths), Mode::WrapUp, shown);
+
+        let draft = ask(&["login.ts"], Provider::Local).await.unwrap();
+        assert_eq!(serde_json::to_value(&draft).unwrap(), good);
+        let sent = received.recv().unwrap();
+        for here in [
+            "Progress (unchanged): Old note",
+            "Next step: Test login < /typed>",
+            "login.ts",
+            "untracked",
+        ] {
+            assert!(sent.contains(here), "{here} is missing: {sent}");
+        }
+        for gone in ["private.txt", "SECRET", "Old step", "Shop"] {
+            assert!(!sent.contains(gone), "{gone} wasn't chosen");
+        }
+        // Two next steps, a change that wasn't ticked, and a recap instead of a draft.
+        for _ in 0..3 {
+            assert!(ask(&["login.ts"], Provider::Local).await.is_err());
+            received.recv().unwrap();
+        }
+        // A path that isn't a change, and names of files online without a yes.
+        let gone = ask(&["other.ts"], Provider::Local).await.unwrap_err();
+        assert!(gone.to_string().contains("different now"), "{gone}");
+        let settings = Settings {
+            ai_provider: Provider::Groq,
+            ..settings
+        };
+        library.save_settings(settings).await.unwrap();
+        library.save_groq_key("gsk_test").unwrap();
+        let online = ask(&["login.ts"], Provider::Groq).await.unwrap_err();
+        assert!(online.to_string().contains("haven't agreed"), "{online}");
+        assert!(received.try_recv().is_err());
+
+        assert_eq!(library.checkpoints(id).await.unwrap().len(), 1);
+        assert_eq!(
+            library.projects().await.unwrap()[0].last_activity_at,
+            before
+        );
     }
 }

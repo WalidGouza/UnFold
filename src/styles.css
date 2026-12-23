@@ -643,3 +643,16 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
   .view {animation:fade .16s}
   .hero .scene::before {transition:opacity .3s}
 }
+
+/* A checkpoint draft beside the user's own text. */
+.suggest-button {justify-self:start}
+.suggest, .proposal {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:16px;border-radius:15px;overflow-wrap:anywhere}
+.suggest {border:1px solid var(--line)}
+.proposal {gap:8px;background:var(--tint)}
+.proposal:focus {outline:2px solid var(--focus)}
+.proposal p {color:var(--text)}
+.proposal ul {margin:6px 0 0;padding-left:18px;color:var(--sub);font-size:13px}
+.proposal details {margin:0;padding:0}
+.suggest-list {display:grid;gap:16px;margin:-4px;padding:4px;max-height:260px;overflow:auto}
+.suggest-list:not(:has(*)) {display:none}
+.suggest [role=status]:empty {display:none}

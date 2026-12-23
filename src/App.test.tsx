@@ -2295,3 +2295,161 @@ test("O01: from a card, adjusted sources survive a cancelled recap and a visit t
   await userEvent.click(panel.getByText("Customize context"));
   expect(panel.getAllByRole<HTMLInputElement>("checkbox").map(({ checked }) => checked).slice(0, 2)).toEqual([false, true]);
 });
+
+const evidence = {
+  branch: "main",
+  commits: [
+    { id: "aaa1111", date: "2026-12-23", subject: "Check token expiry", isNew: true },
+    { id: "bbb2222", date: "2026-12-01", subject: "Old work", isNew: false },
+  ],
+  changes: [
+    { path: "src/login.ts", staged: false, unstaged: true, untracked: false, conflict: false, unreadable: false, already: false },
+    { path: "notes.md", staged: false, unstaged: true, untracked: false, conflict: false, unreadable: false, already: true },
+  ],
+  total: 2,
+  since: { session: true, at: 1 },
+  why: null,
+};
+const drafted = [
+  { section: "note", text: "Login checks the expiry.", sources: [0], commits: ["aaa1111"], changes: ["W1"] },
+  { section: "next", text: "Test expired tokens", sources: [0] },
+];
+
+test("M7-A: only the accepted note changes, a step cleared meanwhile stays empty, and only Save saves", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.checkpoint_evidence = () => evidence;
+  let answer = (_: unknown) => {};
+  commands.catch_me_up = () => new Promise((resolve) => (answer = resolve));
+  let saved: Checkpoint[] = [checkpoint];
+  commands.list_checkpoints = () => saved;
+  commands.list_projects = () => [{ ...storefront, lastActivityAt: saved.length, progress: saved[0].progress, nextStep: saved[0].nextStep }];
+  commands.save_checkpoint = ({ progress, nextStep }) => {
+    saved = [{ ...checkpoint, id: 2, progress, nextStep }, ...saved];
+    return null;
+  };
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Wrap up" }));
+  // Nothing is read until it is asked for.
+  expect(calls("checkpoint_evidence")).toEqual([]);
+  await userEvent.click(dialog.getByRole("button", { name: "Suggest checkpoint" }));
+  await dialog.findByText(/new since you resumed/);
+  // New work is ticked, older work is offered.
+  const box = (name: RegExp) => dialog.getByRole<HTMLInputElement>("checkbox", { name });
+  expect([/Check token/, /Old work/, /login\.ts/, /notes\.md/].map((name) => box(name).checked)).toEqual([true, false, true, false]);
+  dialog.getByText(/what you typed, 1 commit message, 1 name of a changed file/);
+  // A tick keeps the focus where it is.
+  await userEvent.click(box(/Old work/));
+  expect(document.activeElement).toBe(box(/Old work/));
+  await userEvent.click(box(/Old work/));
+
+  await userEvent.click(dialog.getByRole("button", { name: "Write a suggestion" }));
+  expect(calls("catch_me_up")[0][1]).toMatchObject({
+    mode: "wrapUp",
+    selection: { commitIds: ["aaa1111"], changes: ["src/login.ts"], draft: { progress: "Connected database", nextStep: "Add login" } },
+  });
+  const step = dialog.getByRole<HTMLInputElement>("textbox", { name: "Next step" });
+  const note = dialog.getByRole<HTMLTextAreaElement>("textbox", { name: "Where I left off" });
+  await userEvent.clear(step);
+  await act(async () => answer(drafted));
+  // Shown beside the text, without touching it or taking the focus from someone typing.
+  const forNote = within(dialog.getByRole("group", { name: "Suggested note" }));
+  const forStep = within(dialog.getByRole("group", { name: "Suggested next step" }));
+  expect([note.value, step.value]).toEqual(["Connected database", ""]);
+  expect(document.activeElement).toBe(step);
+  forStep.getByText(/You changed yours/);
+  forNote.getByText("Commit aaa1111: Check token expiry");
+  forNote.getByText("Changed file: src/login.ts");
+
+  // Taken, put back, and taken again.
+  await userEvent.click(forNote.getByRole("button", { name: "Replace my note" }));
+  expect(note.value).toBe("Login checks the expiry.");
+  await userEvent.click(dialog.getByRole("button", { name: "Put mine back" }));
+  expect(note.value).toBe("Connected database");
+  await userEvent.click(dialog.getByRole("button", { name: "Replace my note" }));
+  expect(calls("save_checkpoint")).toEqual([]);
+
+  await userEvent.click(dialog.getByRole("button", { name: "Save checkpoint" }));
+  await screen.findByText("Checkpoint saved");
+  expect(calls("save_checkpoint").map(([, args]) => args)).toEqual([
+    { projectId: 1, progress: "Login checks the expiry.", nextStep: "", status: "active", decision: "", pin: "no" },
+  ]);
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Next step" }).value).toBe("");
+});
+
+test("M7-B: a failed model and a failed save keep the draft, and a retry saves once", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.checkpoint_evidence = () => {
+    throw { kind: "git", message: "This project folder has no Git repository." };
+  };
+  let failing = true;
+  commands.catch_me_up = () => {
+    if (failing) throw { kind: "recap", message: "The local model took too long." };
+    return drafted;
+  };
+  commands.save_checkpoint = () => {
+    if (failing) throw { kind: "storage", message: "UnFold couldn't save." };
+    return null;
+  };
+  render(<App />);
+  await openWorkspace();
+  // The same dialog, from Intelligence.
+  await userEvent.click(screen.getByRole("button", { name: "Intelligence" }));
+  await userEvent.click(screen.getByRole("button", { name: "Suggest checkpoint" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Wrap up" }));
+  await dialog.findByText(/no Git repository/);
+  const note = dialog.getByRole<HTMLTextAreaElement>("textbox", { name: "Where I left off" });
+  await userEvent.clear(note);
+  await userEvent.type(note, "My own words");
+  await userEvent.click(dialog.getByRole("button", { name: "Write a suggestion" }));
+  await dialog.findByText(/took too long.*Your text is untouched/);
+
+  // Leaving asks, and Stay keeps everything.
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  const leaving = within(dialog.getByRole("group", { name: "Unsaved changes" }));
+  leaving.getByRole("button", { name: "Discard" });
+  leaving.getByRole("button", { name: "Save" });
+  await userEvent.click(leaving.getByRole("button", { name: "Stay" }));
+
+  await userEvent.click(dialog.getByRole("button", { name: "Save checkpoint" }));
+  await dialog.findByText("UnFold couldn't save.");
+  expect(note.value).toBe("My own words");
+  failing = false;
+  await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
+  expect(document.activeElement).toBe(await dialog.findByRole("group", { name: "Suggested note" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Checkpoint saved");
+  const saves = calls("save_checkpoint");
+  expect(saves).toHaveLength(2);
+  // The suggestion was never taken, so it isn't saved.
+  expect(saves[1][1]).toMatchObject({ progress: "My own words" });
+});
+
+test("M7: names of changed files need a yes for Groq, and closing stops the model", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true, aiProvider: "groq" });
+  commands.checkpoint_evidence = () => ({ ...evidence, commits: [evidence.commits[1]], since: null, why: "UnFold can’t tell what is new." });
+  commands.catch_me_up = () => new Promise(() => {});
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Wrap up" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Suggest checkpoint" }));
+  await dialog.findByText(/Nothing from Git is ticked/);
+  dialog.getByText(/aren’t sent to Groq/);
+  expect(dialog.queryByRole("checkbox", { name: /login\.ts/ })).toBeNull();
+  expect(dialog.getByRole<HTMLInputElement>("checkbox", { name: /Old work/ }).checked).toBe(false);
+  await userEvent.click(dialog.getByRole("button", { name: "Write a suggestion" }));
+  expect(calls("catch_me_up")[0][1]).toMatchObject({ provider: "groq", selection: { commitIds: [], changes: [] } });
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(calls("stop_recap")).toHaveLength(1);
+});
+
+test("M7: without a model, Wrap up offers no suggestion", async () => {
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Wrap up" }));
+  expect(screen.queryByRole("button", { name: "Suggest checkpoint" })).toBeNull();
+  screen.getByRole("button", { name: "Save checkpoint" });
+});

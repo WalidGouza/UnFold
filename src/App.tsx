@@ -34,7 +34,7 @@ type OpenDialog =
   | { kind: "pins"; project: Project }
   /** A fact being written would be lost. `go` leaves anyway. */
   | { kind: "leave"; go: () => void }
-  | { kind: "wrapUp"; initial: Draft; hasPinned: boolean };
+  | { kind: "wrapUp"; initial: Draft; hasPinned: boolean; suggest: boolean };
 
 const navigation = [
   { view: "library", label: "Library", Icon: LayoutGrid },
@@ -134,6 +134,7 @@ export function App() {
     query?.addEventListener("change", sync);
     return () => query?.removeEventListener("change", sync);
   }, []);
+  const model = !settings.aiRecap ? null : settings.aiProvider === "groq" ? settings.groqModel : settings.aiModel;
   const dark = settings.theme === "system" ? systemDark : settings.theme === "dark";
 
   // Local time checks the clock twice a minute and when the window comes back.
@@ -511,7 +512,7 @@ export function App() {
             onView={showView}
             onSettings={() => leave(showSettings)}
             provider={settings.aiProvider}
-            model={!settings.aiRecap ? null : settings.aiProvider === "groq" ? settings.groqModel : settings.aiModel}
+            model={model}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
             target={target}
             resuming={resuming}
@@ -537,13 +538,14 @@ export function App() {
               })
             }
             onBack={() => leave(showLibrary)}
-            onWrapUp={(checkpoint, hasPinned) => {
+            onWrapUp={(checkpoint, hasPinned, suggest) => {
               const { progress, nextStep } = checkpoint ?? project;
               // A decision is carried over only from the checkpoint being reused.
               const decision = checkpoint?.decision ?? "";
               setDialog({
                 kind: "wrapUp",
                 hasPinned,
+                suggest,
                 initial: { progress: progress ?? "", nextStep: nextStep ?? "", status: project.status, decision, pin: "no" },
               });
             }}
@@ -664,6 +666,9 @@ export function App() {
           project={project}
           initial={dialog.initial}
           hasPinned={dialog.hasPinned}
+          provider={settings.aiProvider}
+          model={project.analysis ? model : null}
+          suggest={dialog.suggest}
           onClose={() => setDialog(null)}
           onSaved={(gitProblem) =>
             closeDialogAnd(reload, gitProblem ? `Checkpoint saved, without its Git state. ${gitProblem}` : "Checkpoint saved")
