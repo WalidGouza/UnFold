@@ -8,6 +8,7 @@ import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
 import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
 import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, ResumeWithDialog, countActions } from "./ProfileDialogs";
+import { KnowledgeCard, RecentChanges } from "./OverviewCards";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { Briefing, RecapButton } from "./Recap";
 import { RemoveResourceDialog, ResourceDialog, ResourcesDialog } from "./ResourceDialogs";
@@ -207,7 +208,7 @@ export function Workspace(props: Props) {
   const toResources = { kind: "resources" } as const;
   const toProfiles = { kind: "profiles" } as const;
   return (
-    <div className="enter">
+    <div className={view === "workspace" ? "enter" : "enter intelligence"}>
       <div className="line crumb">
         <button onClick={onBack}>
           <ChevronLeft />
@@ -230,7 +231,7 @@ export function Workspace(props: Props) {
 
       <Hero
         project={project}
-        eyebrow={project.categoryName ?? "Uncategorized"}
+        eyebrow={view === "workspace" ? (project.categoryName ?? "Uncategorized") : "Project intelligence"}
         title={
           <h1 ref={heading} tabIndex={-1}>
             {project.name}
@@ -296,7 +297,7 @@ export function Workspace(props: Props) {
       )}
 
       {knowledge && !project.archived && (
-        <div hidden={view !== "knowledge"}>
+        <div className="view" hidden={view !== "knowledge"}>
           <FolderInventory
             key={project.rootPath}
             projectId={project.id}
@@ -313,7 +314,7 @@ export function Workspace(props: Props) {
       )}
 
       {brief && !project.archived && (
-        <div hidden={view !== "overview"}>
+        <div className="view columns split" hidden={view !== "overview"}>
           {loaded ? (
             <Briefing
               key={JSON.stringify([project.rootPath, props.provider, model, brief.selected, latestId])}
@@ -326,8 +327,6 @@ export function Workspace(props: Props) {
               analysis={project.analysis}
               onAnalysis={() => actions.onAnalysis(project, true)}
               onSettings={props.onSettings}
-              report={report}
-              remember={project.gitSnapshots}
               filesOnline={project.filesOnline}
               onFilesOnline={(on) => actions.onFilesOnline(project, on)}
               projectId={project.id}
@@ -340,10 +339,22 @@ export function Workspace(props: Props) {
           ) : (
             <p role="status">Loading checkpoints…</p>
           )}
+          <div className="aside">
+            {report && (
+              <RecentChanges projectId={project.id} checkpoints={checkpoints} remember={project.gitSnapshots} report={report} />
+            )}
+            <KnowledgeCard
+              projectId={project.id}
+              checkpoints={checkpoints.length}
+              shown={view === "overview"}
+              analysis={project.analysis}
+              onOpen={() => onView("knowledge")}
+            />
+          </div>
         </div>
       )}
 
-      <div hidden={view !== "workspace"}>
+      <div className="view" hidden={view !== "workspace"}>
       {launch && !project.archived && (
         <LaunchPanel
           items={launch.items}

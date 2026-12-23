@@ -1472,13 +1472,14 @@ test("F04, F05: only ticked files are read, and each excerpt is reviewed as plai
   // Without its excerpt, the fact goes too.
   expect(panel.queryByText("Sells tea")).toBeNull();
   expect(calls("remember_analysis")).toEqual([]);
+  const readBefore = calls("project_memory").length;
   await userEvent.click(panel.getByRole("button", { name: "Remember this" }));
   const files = [{ path: "README.md", fingerprint: "abc", places: ["lines 4–9"] }];
   expect(calls("remember_analysis")).toEqual([
     ["remember_analysis", { projectId: 1, root: "D:\\Projects\\Storefront", level: "deep", files }],
   ]);
-  // Three when both tabs were opened, and once more because an analysis was remembered.
-  await waitFor(() => expect(calls("project_memory")).toHaveLength(4));
+  // Read again, because an analysis was remembered.
+  await waitFor(() => expect(calls("project_memory")).toHaveLength(readBefore + 1));
   expect(calls("catch_me_up")).toEqual([]);
 
   // The choices survive going back.
@@ -1528,7 +1529,7 @@ test("F06: a correction stays beside the files that disagree, and forgetting kee
     { projectId: 1, kind: "component", about: "api", text: "Rust" },
   ]);
 
-  await userEvent.click(panel.getByText("1 file remembered"));
+  panel.getByText(/^1 file remembered/);
   await userEvent.click(panel.getByRole("button", { name: "Forget analysis" }));
   await waitFor(() => expect(panel.queryByText("Sells tea")).toBeNull());
   panel.getByText("Sells coffee");
@@ -2254,4 +2255,43 @@ test("K01: revoking a file removes its excerpts from the overview, and a pinned 
   await waitFor(() => expect(recap.queryByText("Sells coffee.")).toBeNull());
   await recap.findByText("Sells tea.");
   expect(recap.getAllByText("Sells tea and maps").length).toBeGreaterThan(0);
+});
+
+test("W01: another profile resumes offline, without any request for analysis", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  const action = { id: 1, resourceId: 1, kind: "folder", target: "", args: [], cwd: null };
+  const profile = (id: number, name: string, isDefault: boolean) => ({ id, name, isDefault, actions: [{ ...action, id }] });
+  commands.get_setup = () => ({ resources: [], profiles: [profile(1, "Development", true), profile(2, "Writing", false)] });
+  commands.resume_project = () => [];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Launch profile" }), "2");
+  screen.getByRole("button", { name: "Wrap up" });
+  await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(calls("resume_project")).toHaveLength(1));
+  expect(calls("resume_project")[0][1]).toMatchObject({ projectId: 1, profileId: 2 });
+  const analysis = ["catch_me_up", "project_overview", "project_memory", "list_folder", "preview_sources", "check_sources", "git_history"];
+  expect(analysis.flatMap((name) => calls(name))).toEqual([]);
+});
+
+test("O01: from a card, adjusted sources survive a cancelled recap and a visit to Workspace", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  let answer = (_: unknown) => {};
+  commands.catch_me_up = () => new Promise((resolve) => (answer = resolve));
+  commands.list_checkpoints = () => [{ ...checkpoint, id: 2, progress: "Second note" }, checkpoint];
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "More actions for Storefront" }));
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up Storefront" }));
+  const panel = within(await screen.findByRole("region", { name: "Catch me up" }));
+  await userEvent.click(panel.getByText("Customize context"));
+  await userEvent.click(panel.getAllByRole("checkbox")[0]);
+  await userEvent.click(panel.getByText("Generate recap"));
+  await userEvent.click(panel.getByRole("button", { name: "Stop" }));
+  expect(calls("stop_recap")).toHaveLength(1);
+  await act(async () => answer([{ text: "Too late.", sources: [1] }]));
+  expect(panel.queryByText("Too late.")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  await userEvent.click(panel.getByText("Customize context"));
+  expect(panel.getAllByRole<HTMLInputElement>("checkbox").map(({ checked }) => checked).slice(0, 2)).toEqual([false, true]);
 });

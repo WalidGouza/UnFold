@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RepositoryReport, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
+import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
 import { Sparkles, ArrowRightCircle, SlidersHorizontal, FileText, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Evidence, Pin, ProjectOverview } from "./Overview";
 import { factLabel, freshness } from "./ProjectMemory";
 import { MAX_TEXT, aboutStep, leaveOut, placeOf, startsFirst } from "./context";
-import { SinceCheckpoint } from "./SinceCheckpoint";
 import { Time } from "./ui";
 
 export function RecapButton({
@@ -60,9 +59,6 @@ type Props = {
   analysis: boolean;
   onAnalysis: () => void;
   onSettings: () => void;
-  /** The last reading of the repository, if there is one. */
-  report?: RepositoryReport;
-  remember: boolean;
   /** The user agreed to send ticked files and facts of this project to Groq. */
   filesOnline: boolean;
   onFilesOnline: (on: boolean) => void;
@@ -100,7 +96,7 @@ function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
  * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, analysis, onAnalysis, onSettings, report, remember, filesOnline, onFilesOnline }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, analysis, onAnalysis, onSettings, filesOnline, onFilesOnline }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
     if (overview || !model) return "overview";
@@ -142,7 +138,6 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
   const [factRevision, setFactRevision] = useState(0);
   const [skippedFacts, setSkippedFacts] = useState(() => new Set<number>());
   const [skippedParts, setSkippedParts] = useState(() => new Set<string>());
-  const [comparing, setComparing] = useState(false);
   const [stale, setStale] = useState<Record<string, Freshness>>({});
   const [reading, setReading] = useState(false);
   const [fileProblem, setFileProblem] = useState("");
@@ -424,14 +419,6 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
             <p>No checkpoint yet. Save one with Wrap up in Workspace, and it shows here.</p>
           )}
         </div>
-      )}
-      {report && (
-        <details onToggle={(e) => setComparing(e.currentTarget.open)}>
-          <summary>What changed in Git since a checkpoint</summary>
-          {comparing && (
-            <SinceCheckpoint projectId={projectId} checkpoints={checkpoints} remember={remember} report={report} />
-          )}
-        </details>
       )}
       {!analysis ? (
         <div className="brief-hint">

@@ -1,4 +1,4 @@
-import { BookOpen, File, Folder, Link2 } from "lucide-react";
+import { File, Folder, FolderSearch, Link2, Lock } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Excerpts } from "./Excerpts";
 import { ProjectMemory } from "./ProjectMemory";
@@ -104,14 +104,16 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
         }
       }}
     >
-      <div className="line">
-        <h2>
-          <BookOpen aria-hidden />
-          Project knowledge
-        </h2>
-      </div>
+      <ProjectMemory projectId={projectId} root={root} revision={remembered} shown={inFront} analysis={analysis} onOverview={onOverview}>
+        <Correction types={types} onSave={onTypes} />
+      </ProjectMemory>
 
-      <label className="choice">
+      <div className="part">
+        <h2>
+          <Lock aria-hidden />
+          Privacy and access
+        </h2>
+        <label className="choice">
         <input type="checkbox" checked={analysis} onChange={(e) => onAnalysis(e.target.checked)} />
         <span>
           Allow analysis of this project
@@ -121,14 +123,16 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
               : "Off. Nothing reads its files and nothing goes to a model. What the files said is kept, unused. To delete it, turn this on and choose Forget analysis."}
           </small>
         </span>
-      </label>
+        </label>
+      </div>
 
-      <Correction types={types} onSave={onTypes} />
-      <ProjectMemory projectId={projectId} root={root} revision={remembered} shown={inFront} analysis={analysis} onOverview={onOverview} />
-
-      {analysis && !inventory && (
+      {analysis && <div className="part wide">
+      <h2>
+        <FolderSearch aria-hidden />
+        Choose sources
+      </h2>
+      {!inventory && (
         <>
-          <h3>Choose sources</h3>
           <p>
             UnFold can list what is in <code>{root}</code>. It starts only when you say so.
           </p>
@@ -150,7 +154,7 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
         </>
       )}
 
-      {analysis && <form className="flex" onSubmit={list}>
+      <form className="flex" onSubmit={list}>
         <Field label="Only this folder (optional)">
           <input
             value={scope}
@@ -176,7 +180,7 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
             </button>
           </>
         )}
-      </form>}
+      </form>
       <div role="status">{running && `Listing… ${count.toLocaleString()} entries so far`}</div>
       {problem && <p role="alert">{problem}</p>}
 
@@ -240,6 +244,7 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
           )}
         </>
       )}
+      </div>}
     </section>
   );
 }

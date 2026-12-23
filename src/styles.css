@@ -14,7 +14,7 @@
   --shadow: 0 4px 12px #1a194007;
   --input: #fff;
   --alert: #a3162a;
-  --focus: #7575ff55;
+  --focus: #504ceb;
   --ease: cubic-bezier(0.2, 0.78, 0.24, 1);
   --active: #31be88;
   --paused: #f5ac39;
@@ -34,6 +34,7 @@
   --line: #ffffff12;
   --edge: #ffffff26;
   --accent: #adb1ff;
+  --focus: #adb1ff;
   --tint: #777aff26;
   --shadow: 0 5px 14px #0001;
   --input: #171821;
@@ -64,9 +65,9 @@ button, select, summary { cursor: pointer; }
 button, select { font-weight: 530; box-shadow: var(--shadow); }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
 button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.55; }
-button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible,
+button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, .git-items:focus-visible,
 .search:focus-within, label:has(> .sr-only:focus-visible) {
-  outline: 3px solid var(--focus); border-color: #8989fa;
+  outline: 2px solid var(--focus); outline-offset: 1px;
 }
 button:enabled:not([aria-disabled="true"]):hover { background-color: var(--tint); }
 button:enabled:active { transform: scale(0.965); }
@@ -463,7 +464,7 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 /* What the project folder holds. */
 .inventory { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; margin:16px 0; scroll-margin:20px; }
 .inventory:focus { outline:none; }
-.inventory:focus-visible { outline:3px solid var(--focus); }
+.inventory:focus-visible { outline:2px solid var(--focus); }
 .inventory h2 svg { color:var(--accent); }
 .inventory p { margin:0; overflow-wrap:anywhere; }
 .inventory dl { margin:0; }
@@ -490,18 +491,10 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .identity details[open] { flex-basis:100%; }
 
 /* What the user said and what the files say. */
-.memory { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
-.memory > button, .memory details > button { justify-self:start; }
-.memory h3:focus { outline:none; }
-.memory form { display:grid; gap:12px; max-width:560px; }
-.memory details { margin:0; padding:0; }
-.memory details[open] { display:grid; gap:10px; }
-.memory details > button { margin-top:10px; }
-.memory .git-items { overflow-x:hidden; }
-.memory .git-items li { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
-.memory .git-items small { overflow-wrap:anywhere; }
-.memory details small { display:block; }
-.memory details > small:last-of-type { margin-top:10px; }
+.memory > button, .memory form { display:grid; gap:12px; max-width:560px; }
+.sources .git-items { overflow-x:hidden; }
+.sources .git-items li { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
+.sources .git-items small { overflow-wrap:anywhere; }
 .facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:11px; margin:0; padding:0; list-style:none; }
 .facts li { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; padding:14px; border:1px solid var(--line); border-radius:16px; }
 .facts li > .flex { margin-top:4px; align-self:end; }
@@ -557,7 +550,7 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .catch-action span {font-size:12px;border-left:1px solid var(--edge);padding-left:8px}
 .briefing {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin:16px 0;scroll-margin:20px}
 .briefing:focus {outline:none}
-.briefing:focus-visible {outline:3px solid var(--focus)}
+.briefing:focus-visible {outline:2px solid var(--focus)}
 .brief-options,.brief-options [role=group],.brief-step,.brief-controls small {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .brief-options [role=group] {background:var(--fill);border-radius:13px;padding:4px;gap:2px}
 .brief-options button {box-shadow:none;background:none;border:0;padding:7px 12px}
@@ -582,13 +575,13 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .overview-row .repository h2 {margin:0}
 .writing {background:linear-gradient(95deg,var(--tint),transparent,var(--tint));background-size:200%;padding:12px;border-radius:12px}
 @media(prefers-reduced-motion:no-preference){
- .briefing,.brief-sources,.briefing .recap li {animation:revealBrief .26s var(--ease) backwards}
+ .brief-sources,.briefing .recap li {animation:revealBrief .26s var(--ease) backwards}
  .briefing .recap li:nth-child(n+2){animation-delay:60ms}
  .briefing .recap li:nth-child(n+3){animation-delay:120ms}
  .writing {animation:writing 1.8s linear infinite}
 }
 @keyframes writing {to{background-position:200% 0}}
-@keyframes revealBrief {from{opacity:0;transform:translateY(-6px)}}
+@keyframes revealBrief {from{opacity:0}}
 
 /* The two views of a project stay in the page: the one behind is hidden. */
 [hidden] {display:none !important}
@@ -596,8 +589,57 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .views {display:flex;gap:2px;margin:0 auto;padding:4px;background:var(--fill);border-radius:13px}
 .views button {padding:7px 14px;background:none;border:0;box-shadow:none}
 .views [aria-pressed=true] {background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
-.tabs {margin:16px 0 0;width:fit-content}
 .stopped {display:grid;gap:7px;overflow-wrap:anywhere}
 .git-items li:has(> button) {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px}
 .git-items li > button {grid-column:2;grid-row:1 / span 2;padding:6px 12px}
 .inventory .choice small {display:block;margin-top:3px}
+
+/* Blue is Workspace, violet is Intelligence. Labels and the pressed tab say the same without color. */
+.intelligence {
+  --accent: #7a35d6; --tint: #8b45e619; --focus: #7a35d6;
+}
+[data-theme="dark"] .intelligence { --accent: #c9a6ff; --tint: #a266ff26; --focus: #c9a6ff; }
+.intelligence .primary, .intelligence .primary:enabled:hover { background: linear-gradient(#8f50ea, #7636cf); }
+/* The same artwork in violet, whatever cover the project has. White stays white. */
+.hero .scene::before {
+  content: ""; position: absolute; inset: 0; z-index: 1; background: #8a45e8; mix-blend-mode: color; opacity: 0;
+}
+.hero .scene::after { z-index: 2; }
+.intelligence .hero .scene { --paper: #f4eeff; --sky: #26123f; }
+.intelligence .hero .scene::before { opacity: 1; }
+
+.tabs {margin:18px 0 17px;padding:0;gap:22px;background:none;border-radius:0;border-bottom:1px solid var(--line)}
+.tabs button {padding:10px 2px 12px;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;font-size:15px;color:var(--sub)}
+.tabs [aria-pressed=true] {background:none;border-color:var(--accent);box-shadow:none;color:var(--accent);font-weight:630}
+
+.split {grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);align-items:start}
+.split > .briefing {margin:0}
+.columns.split p {margin:0;font-size:15px;line-height:1.5}
+.split h2 {margin:0}
+.aside, .aside section {display:grid;gap:17px;min-width:0}
+.aside section {gap:14px}
+.facts-list {display:grid;margin:0;padding:0;list-style:none}
+.facts-list li {padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.facts-list small {display:block}
+.aside .add {justify-self:start;padding-left:0}
+.counts {display:flex;flex-wrap:wrap;gap:10px 26px;margin:0}
+.counts div {display:flex;flex-direction:column-reverse}
+.counts dt {font-size:13px;color:var(--sub)}
+.counts dd {margin:0;font-size:25px;font-weight:660}
+
+/* Knowledge is one region made of cards. */
+.inventory {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:17px;margin:0;padding:0;background:none;border:0;border-radius:0;box-shadow:none}
+.part {display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:14px;min-width:0;padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:21px;box-shadow:var(--shadow)}
+.part > button {justify-self:start}
+.sources {grid-row:span 2}
+.wide {grid-column:1 / -1}
+.part .choice {padding:0}
+.part .facts {grid-template-columns:minmax(0,1fr)}
+@media (max-width: 1100px) {
+  .split, .inventory {grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .sources {grid-row:auto}
+}
+@media (prefers-reduced-motion: no-preference) {
+  .view {animation:fade .16s}
+  .hero .scene::before {transition:opacity .3s}
+}

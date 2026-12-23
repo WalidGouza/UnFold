@@ -1,4 +1,5 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Brain, FileText } from "lucide-react";
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type Fact, type FactKind, type Freshness, type Memory, type RefreshOutcome, type Refreshed, api, toAppError } from "./api";
 import { Field, Time } from "./ui";
 
@@ -37,11 +38,14 @@ type Props = {
   shown: boolean;
   analysis: boolean;
   onOverview: () => void;
+  /** Shown with what the user said. */
+  children: ReactNode;
 };
 
 /** What the user said, and what the remembered files say. Shown apart, because either can be wrong. */
-export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, onOverview }: Props) {
+export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, onOverview, children }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const files = useRef<HTMLHeadingElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
   const [states, setStates] = useState<Record<string, Freshness>>({});
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -76,7 +80,7 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
   }, [projectId, revision, shown, allowed]);
   useEffect(() => {
     setRefreshed(null);
-    if (revision) heading.current?.focus();
+    if (revision) files.current?.focus();
   }, [revision, allowed]);
 
   function stop() {
@@ -104,10 +108,10 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
     }
     refresher.current.busy = false;
     setRefreshing(false);
-    heading.current?.focus();
+    files.current?.focus();
   }
 
-  async function change(action: () => Promise<void>) {
+  async function change(action: () => Promise<void>, back: RefObject<HTMLHeadingElement | null> = heading) {
     if (saving || refreshing) return;
     setSaving(true);
     setProblem("");
@@ -115,7 +119,7 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
       await action();
       setDraft(null);
       await load();
-      heading.current?.focus();
+      back.current?.focus();
     } catch (error) {
       setProblem(toAppError(error).message);
     }
@@ -145,13 +149,132 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
   );
 
   return (
-    <div className="memory">
-      <h3 ref={heading} tabIndex={-1}>
-        What UnFold remembers
-      </h3>
-      {!facts.length && !analysis && (
-        <small>Nothing yet. Write a fact yourself{allowed && ", or list the folder and review excerpts of its files"}.</small>
+    <>
+      {problem && (
+        <p role="alert" className="wide">
+          {problem}
+        </p>
       )}
+      <div className="part sources">
+        <h2 ref={files} tabIndex={-1}>
+          <FileText aria-hidden />
+          Knowledge sources
+        </h2>
+        {!analysis && (
+          <small>
+            {allowed
+              ? "No approved file yet. List the folder and review excerpts of its files."
+              : "Analysis is off, so no file is used."}
+          </small>
+        )}
+      {analysis && (
+        <div className="flex">
+          {refreshing ? (
+            <button
+              key="stop"
+              onClick={() => {
+                stop();
+                setRefreshing(false);
+                files.current!.focus();
+              }}
+            >
+              Stop
+            </button>
+          ) : (
+            <>
+              <button key="refresh" disabled={saving} onClick={() => refresh(false)}>
+                Refresh
+              </button>
+              <button disabled={saving} onClick={() => refresh(true)}>
+                Verify all files
+              </button>
+              <button onClick={onOverview}>See the overview</button>
+            </>
+          )}
+          <small>
+            Refresh reads the files whose size or date changed. Verify reads all of them, which takes longer.
+          </small>
+        </div>
+      )}
+      <div role="status">
+        {refreshing && "Reading…"}
+        {refreshed &&
+          [
+            ...outcomes.map(({ id, name }) => [refreshed.files.filter(([, outcome]) => outcome === id).length, name]),
+            [refreshed.added.length, "new"],
+          ]
+            .filter(([count]) => count)
+            .map(([count, name]) => `${count.toLocaleString()} ${name}`)
+            .join(" · ")}
+      </div>
+      {refreshed && (
+        <>
+          {refreshed.files.some(([, outcome]) => outcome !== "unchanged") && (
+            <ul className="git-items" aria-label="Refreshed files" tabIndex={0}>
+              {outcomes.map(({ id, means }) =>
+                refreshed.files
+                  .filter(([, outcome]) => outcome === id && id !== "unchanged")
+                  .map(([path]) => (
+                    <li key={path}>
+                      <code>{path}</code>
+                      <small>{means}.</small>
+                    </li>
+                  )),
+              )}
+            </ul>
+          )}
+          {refreshed.added.length > 0 && (
+            <p>
+              New since your last review, and not opened: {refreshed.added.slice(0, NEW_SHOWN).join(", ")}
+              {refreshed.added.length > NEW_SHOWN && ` and ${(refreshed.added.length - NEW_SHOWN).toLocaleString()} more`}
+              . List the folder to choose from them.
+            </p>
+          )}
+          {refreshed.partial && <small>The folder couldn’t be listed in full, so some new files may be missing.</small>}
+        </>
+      )}
+      {analysis && (
+        <>
+          <small>
+            {analysis.sources.length} {analysis.sources.length === 1 ? "file" : "files"} remembered.{" "}
+            Last checked <Time at={analysis.observedAt} />
+            {analysis.outdated && ". An earlier version of UnFold read them, so reviewing them again may find more"}.
+          </small>
+          <ul className="git-items" aria-label="Remembered files" tabIndex={0}>
+            {analysis.sources.map(({ path, places, readAt }) => (
+              <li key={path}>
+                <code>{path}</code>
+                <small>
+                  {places.join(", ")} · Read <Time at={readAt} /> ·{" "}
+                  {states[path] ? freshness[states[path]] : "Checking…"}
+                </small>
+                <button
+                  disabled={saving || refreshing}
+                  aria-label={`Stop using ${path}`}
+                  onClick={() => change(() => api.revokeSource(projectId, path), files)}
+                >
+                  Stop using
+                </button>
+              </li>
+            ))}
+          </ul>
+          <small>
+            Forgetting removes these files and what they say. What you said stays until you remove it yourself. Your
+            notes, launch settings and files aren’t touched.
+          </small>
+          <button disabled={saving || refreshing} onClick={() => change(() => api.forgetAnalysis(projectId), files)}>
+            Forget analysis
+          </button>
+        </>
+      )}
+      </div>
+      <div className="part memory">
+        <h2 ref={heading} tabIndex={-1}>
+          <Brain aria-hidden />
+          Project memory
+        </h2>
+        {children}
+        {!facts.length && !unanswered.length && <small>Nothing yet. A fact you write here stays yours.</small>}
       {facts.length > 0 && (
         <ul className="facts" aria-label="What you said">
           {facts.map((fact) => (
@@ -259,110 +382,7 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
       ) : (
         <button onClick={() => setDraft({ id: null, kind: "constraint", about: "", text: "" })}>Write a fact</button>
       )}
-      {problem && <p role="alert">{problem}</p>}
-
-      {analysis && (
-        <div className="flex">
-          {refreshing ? (
-            <button
-              key="stop"
-              onClick={() => {
-                stop();
-                setRefreshing(false);
-                heading.current!.focus();
-              }}
-            >
-              Stop
-            </button>
-          ) : (
-            <>
-              <button key="refresh" disabled={saving} onClick={() => refresh(false)}>
-                Refresh
-              </button>
-              <button disabled={saving} onClick={() => refresh(true)}>
-                Verify all files
-              </button>
-              <button onClick={onOverview}>See the overview</button>
-            </>
-          )}
-          <small>
-            Refresh reads the files whose size or date changed. Verify reads all of them, which takes longer.
-          </small>
-        </div>
-      )}
-      <div role="status">
-        {refreshing && "Reading…"}
-        {refreshed &&
-          [
-            ...outcomes.map(({ id, name }) => [refreshed.files.filter(([, outcome]) => outcome === id).length, name]),
-            [refreshed.added.length, "new"],
-          ]
-            .filter(([count]) => count)
-            .map(([count, name]) => `${count.toLocaleString()} ${name}`)
-            .join(" · ")}
       </div>
-      {refreshed && (
-        <>
-          {refreshed.files.some(([, outcome]) => outcome !== "unchanged") && (
-            <ul className="git-items" aria-label="Refreshed files" tabIndex={0}>
-              {outcomes.map(({ id, means }) =>
-                refreshed.files
-                  .filter(([, outcome]) => outcome === id && id !== "unchanged")
-                  .map(([path]) => (
-                    <li key={path}>
-                      <code>{path}</code>
-                      <small>{means}.</small>
-                    </li>
-                  )),
-              )}
-            </ul>
-          )}
-          {refreshed.added.length > 0 && (
-            <p>
-              New since your last review, and not opened: {refreshed.added.slice(0, NEW_SHOWN).join(", ")}
-              {refreshed.added.length > NEW_SHOWN && ` and ${(refreshed.added.length - NEW_SHOWN).toLocaleString()} more`}
-              . List the folder to choose from them.
-            </p>
-          )}
-          {refreshed.partial && <small>The folder couldn’t be listed in full, so some new files may be missing.</small>}
-        </>
-      )}
-      {analysis && (
-        <details open>
-          <summary>
-            {analysis.sources.length} {analysis.sources.length === 1 ? "file" : "files"} remembered
-          </summary>
-          <small>
-            Last checked <Time at={analysis.observedAt} />
-            {analysis.outdated && ". An earlier version of UnFold read them, so reviewing them again may find more"}.
-          </small>
-          <ul className="git-items" aria-label="Remembered files" tabIndex={0}>
-            {analysis.sources.map(({ path, places, readAt }) => (
-              <li key={path}>
-                <code>{path}</code>
-                <small>
-                  {places.join(", ")} · Read <Time at={readAt} /> ·{" "}
-                  {states[path] ? freshness[states[path]] : "Checking…"}
-                </small>
-                <button
-                  disabled={saving || refreshing}
-                  aria-label={`Stop using ${path}`}
-                  onClick={() => change(() => api.revokeSource(projectId, path))}
-                >
-                  Stop using
-                </button>
-              </li>
-            ))}
-          </ul>
-          <small>
-            Forgetting removes these files and what they say. What you said stays until you remove it yourself. Your
-            notes, launch settings and files aren’t touched.
-          </small>
-          <button disabled={saving || refreshing} onClick={() => change(() => api.forgetAnalysis(projectId))}>
-            Forget analysis
-          </button>
-        </details>
-      )}
-    </div>
+    </>
   );
 }
