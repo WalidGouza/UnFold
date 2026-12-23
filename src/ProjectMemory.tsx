@@ -231,6 +231,7 @@ export function ProjectMemory({ projectId, root, revision, onOverview }: Props) 
               required
               rows={2}
               maxLength={500}
+              data-saved={facts.find(({ id }) => id === draft.id)?.text ?? ""}
               value={draft.text}
               onChange={(e) => setDraft({ ...draft, text: e.target.value })}
             />

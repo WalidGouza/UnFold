@@ -1,7 +1,7 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, LayoutGrid, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type Resource, type Setup, api } from "./api";
-import type { Launch } from "./App";
+import type { Launch, View } from "./App";
 import { FolderInventory } from "./FolderInventory";
 import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
@@ -38,7 +38,8 @@ function gitText({ problem, branch, head, total }: NonNullable<Checkpoint["git"]
 
 type Props = {
   project: Project;
-  recapEntry: boolean;
+  view: View;
+  onView: (view: View) => void;
   onSettings: () => void;
   backLabel: string;
   resuming: boolean;
@@ -63,8 +64,12 @@ type Props = {
 };
 
 export function Workspace(props: Props) {
-  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
-  const [brief, setBrief] = useState<{ selected?: string[]; overview?: boolean } | null>(props.recapEntry ? {} : null);
+  const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onView } = props;
+  // An archived project only has its Workspace.
+  const view = project.archived ? "workspace" : props.view;
+  /** Nothing until Intelligence is first opened. Then it stays, so choices survive a visit to Workspace. */
+  const [brief, setBrief] = useState<{ selected?: string[]; overview?: number } | null>(null);
+  if (view === "intelligence" && !brief) setBrief({});
   const [listing, setListing] = useState(false);
   const closeListing = () => {
     setListing(false);
@@ -73,18 +78,13 @@ export function Workspace(props: Props) {
   const [working, setWorking] = useState<string>();
   useEffect(() => setWorking(undefined), [project.rootPath]);
   const [loaded, setLoaded] = useState(false);
-  const closeBrief = () => {
-    setBrief(null);
-    (document.getElementById("recap-trigger") ?? document.getElementById("understand-trigger"))?.focus();
-  };
-  // The two read the same folder, one at a time.
   const showOverview = () => {
-    setListing(false);
-    setBrief({ overview: true });
+    setBrief({ ...brief, overview: (brief?.overview ?? 0) + 1 });
+    onView("intelligence");
   };
   const showListing = () => {
-    setBrief(null);
     setListing(true);
+    onView("workspace");
   };
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
@@ -105,13 +105,18 @@ export function Workspace(props: Props) {
   // Saving a checkpoint moves lastActivityAt, which reloads the history.
   useEffect(() => {
     let live = true;
-    setLoaded(false);
     run(async () => {
       const rows = await api.listCheckpoints(project.id);
       if (live) { setCheckpoints(rows); setLoaded(true); }
     });
     return () => { live = false; };
   }, [project.id, project.lastActivityAt]);
+
+  // A new checkpoint is new evidence: the next visit to Intelligence starts from it.
+  const latestId = checkpoints[0]?.id;
+  useEffect(() => {
+    if (view === "workspace") setBrief(null);
+  }, [latestId]);
 
   const loadSetup = () => run(async () => setSetup(await api.getSetup(project.id)), project.id);
   useEffect(() => void loadSetup(), [project.id, project.rootPath, project.lastActivityAt]);
@@ -210,6 +215,18 @@ export function Workspace(props: Props) {
           <ChevronLeft />
           {backLabel}
         </button>
+        {!project.archived && (
+          <div className="views" role="group" aria-label="Project view">
+            <button aria-pressed={view === "workspace"} onClick={() => onView("workspace")}>
+              <LayoutGrid />
+              Workspace
+            </button>
+            <button aria-pressed={view === "intelligence"} onClick={() => onView("intelligence")}>
+              <Sparkles />
+              Intelligence
+            </button>
+          </div>
+        )}
         <ProjectTools project={project} actions={actions} />
       </div>
 
@@ -232,9 +249,10 @@ export function Workspace(props: Props) {
           </>
         ) : (
           <>
+            <div className="contents" hidden={view !== "workspace"}>
             <ResumeButton project={project} actions={actions} resuming={resuming} profileId={chosenId} />
             {props.model ? (
-              <RecapButton project={project} expanded={!!brief} onClick={() => brief ? closeBrief() : setBrief({})}/>
+              <RecapButton project={project} onClick={() => onView("intelligence")} />
             ) : <button className="recap-settings" onClick={props.onSettings} title="Enable local Catch me up in Settings">Recap settings</button>}
             <button onClick={() => wrapUp()}><Check />Wrap up</button>
             {usable.length > 0 && (
@@ -257,10 +275,44 @@ export function Workspace(props: Props) {
               </button>
             )}
             <small>{explain()}</small>
+            </div>
+            {view === "intelligence" && (
+              <button onClick={() => onView("workspace")}>
+                <ChevronLeft />
+                Back to Workspace
+              </button>
+            )}
           </>
         )}
       </Hero>
 
+      {brief && !project.archived && (
+        <div hidden={view !== "intelligence"}>
+          {loaded ? (
+            <Briefing
+              key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, latestId])}
+              shown={view === "intelligence"}
+              selected={brief.selected}
+              overview={brief.overview}
+              root={project.rootPath}
+              types={project.types}
+              onUnderstand={showListing}
+              filesOnline={project.filesOnline}
+              onFilesOnline={(on) => actions.onFilesOnline(project, on)}
+              projectId={project.id}
+              checkpoints={checkpoints}
+              provider={props.provider}
+              model={props.model}
+              onLeave={() => onView("workspace")}
+              working={working}
+            />
+          ) : (
+            <p role="status">Loading checkpoints…</p>
+          )}
+        </div>
+      )}
+
+      <div hidden={view !== "workspace"}>
       {launch && !project.archived && (
         <LaunchPanel
           items={launch.items}
@@ -275,13 +327,6 @@ export function Workspace(props: Props) {
           }}
         />
       )}
-
-      {brief && (props.model || brief.overview) && !project.archived && (loaded ? (
-        <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, brief.overview])}
-          selected={brief.selected} overview={brief.overview} root={project.rootPath} types={project.types} onUnderstand={showListing}
-          filesOnline={project.filesOnline} onFilesOnline={(on) => actions.onFilesOnline(project, on)} projectId={project.id} checkpoints={checkpoints}
-          provider={props.provider} model={props.model} onClose={closeBrief} working={working} />
-      ) : <p role="status">Loading checkpoints…</p>)}
 
       <section className="line" aria-label="Project folder">
         <code>{project.rootPath}</code>
@@ -381,7 +426,14 @@ export function Workspace(props: Props) {
           remember={project.gitSnapshots}
           onRemember={(on) => actions.onRememberGit(project, on)}
           onChecked={setWorking}
-          onRecap={props.model ? (selected) => setBrief({selected}) : undefined}
+          onRecap={
+            props.model
+              ? (selected) => {
+                  setBrief({ selected });
+                  onView("intelligence");
+                }
+              : undefined
+          }
         />
       )}
       </div>
@@ -605,6 +657,7 @@ export function Workspace(props: Props) {
             </details>
           ))}
         </section>
+      </div>
       </div>
 
       {/* One dialog at a time: each kind is its own component, so changing the kind opens a new dialog. */}

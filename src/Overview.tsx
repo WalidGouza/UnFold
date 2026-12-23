@@ -60,7 +60,7 @@ export function Pin({ projectId, item, facts, onSaved }: {
           }}
         >
           <Field label={`${factLabel(item)}, in your words`}>
-            <textarea autoFocus required rows={2} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} />
+            <textarea autoFocus required rows={2} maxLength={500} data-saved={item.text} value={text} onChange={(e) => setText(e.target.value)} />
           </Field>
           {said && <small>This replaces what you said: {said.text}</small>}
           <div className="flex">
@@ -161,11 +161,13 @@ export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand
     const mine = run.current;
     const known = await api.projectMemory(projectId);
     if (run.current !== mine) return;
+    // Other files were approved, or read again, since this was read.
+    if (known.analysis?.observedAt !== memory?.analysis?.observedAt) return load();
     setMemory(known);
     onLoaded(found, known.facts);
   }
   useEffect(() => {
-    if (revision) reloadFacts().catch((error) => setProblem(toAppError(error).message));
+    if (revision && !reading.current) reloadFacts().catch((error) => setProblem(toAppError(error).message));
   }, [revision]);
 
   if (loading) return <p role="status">Reading the files you approved…</p>;

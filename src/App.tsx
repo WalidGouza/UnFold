@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { CategoriesDialog } from "./CategoriesDialog";
 import { coverCount } from "./Cover";
+import { FormDialog } from "./Dialog";
 import { isReview, launchSummary } from "./LaunchPanel";
 import { Library, type Query, noFilters, uncategorized } from "./Library";
 import { ProjectDialog, RemoveProjectDialog, ReplacePinDialog, SaveTemplateDialog } from "./ProjectDialogs";
@@ -31,6 +32,8 @@ type OpenDialog =
   | { kind: "remove"; project: Project }
   | { kind: "categories" }
   | { kind: "pins"; project: Project }
+  /** A fact being written would be lost. `go` leaves anyway. */
+  | { kind: "leave"; go: () => void }
   | { kind: "wrapUp"; initial: Draft; hasPinned: boolean };
 
 const navigation = [
@@ -39,8 +42,11 @@ const navigation = [
   { view: "archive", label: "Archive", Icon: Archive },
 ] as const;
 
+/** The two sides of an open project. */
+export type View = "workspace" | "intelligence";
+
 /** What the last Resume did, or why it stopped. */
-export type Launch = { profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
+export type Launch = { projectId: number; profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
 
 export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -62,8 +68,10 @@ export function App() {
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [switcher, setSwitcher] = useState(false);
+  const [view, setView] = useState<View>("workspace");
+  /** Where the user was in each view of the open project. */
+  const places = useRef<Partial<Record<View, { scroll: number; focus: Element | null }>>>({});
   /** The checkpoint, resource or profile a Quick Switch result points to. */
-  const [recapEntry, setRecapEntry] = useState(false);
   const [target, setTarget] = useState<{ kind: Hit["kind"]; id: number | null } | null>(null);
 
   const [drawer, setDrawer] = useState(false);
@@ -199,16 +207,39 @@ export function App() {
   // The page scrolls as a whole. Coming back to the library restores the focused card and the scroll position.
   useLayoutEffect(() => {
     if (openId !== null) {
-      document.documentElement.scrollTop = 0;
+      const place = places.current[view];
+      document.documentElement.scrollTop = place?.scroll ?? 0;
+      // The switch keeps the focus it was pressed with. Any other way in goes back to where it was.
+      if (document.activeElement?.closest(".views")) return;
+      const last = place?.focus?.isConnected ? place.focus : main.current!.querySelector("h1");
+      (last as HTMLElement | null)?.focus({ preventScroll: true });
     } else if (leftLibraryAt.current) {
       const { projectId, scroll } = leftLibraryAt.current;
       document.getElementById(`project-${projectId}`)?.focus();
       document.documentElement.scrollTop = scroll;
     }
-  }, [openId]);
+  }, [openId, view]);
 
-  function openProject(projectId: number, recap = false) {
-    setRecapEntry(recap);
+  /** Both views stay in the page, so only the scroll position and the focus have to be kept. */
+  function showView(next: View) {
+    if (next === view) return;
+    places.current[view] = { scroll: document.documentElement.scrollTop, focus: document.activeElement };
+    setView(next);
+  }
+
+  /** Leaving a project drops what was being written in it, so that is asked first. */
+  function leave(go: () => void) {
+    const draft = main.current!.querySelector<HTMLTextAreaElement>("textarea[data-saved]");
+    if (draft && draft.value !== draft.dataset.saved) setDialog({ kind: "leave", go });
+    else go();
+  }
+
+  function openProject(projectId: number, next: View = "workspace") {
+    if (projectId === openId) showView(next);
+    else {
+      places.current = {};
+      setView(next);
+    }
     if (openId === null) leftLibraryAt.current = { projectId, scroll: document.documentElement.scrollTop };
     setFailure(null);
     setDialog(null);
@@ -226,8 +257,12 @@ export function App() {
       run(reload);
       return;
     }
-    openProject(projectId);
-    setTarget({ kind, id: sourceId });
+    const open = () => {
+      openProject(projectId);
+      setTarget({ kind, id: sourceId });
+    };
+    if (projectId === openId) open();
+    else leave(open);
   }
 
   function showLibrary() {
@@ -257,13 +292,13 @@ export function App() {
   }
 
   /** One launch at a time. The pause absorbs a double-click, even on the button that replaces this one. */
-  async function launching(projectId: number, start: () => Promise<Launch>) {
+  async function launching(projectId: number, start: () => Promise<Omit<Launch, "projectId">>) {
     if (resuming) return;
     setResuming(true);
     const pause = new Promise((done) => setTimeout(done, 500));
     await run(async () => {
       const launch = await start();
-      setLaunch(launch.items.length ? launch : null);
+      setLaunch(launch.items.length ? { ...launch, projectId } : null);
       if (launch.items.length && !isReview(launch.items)) setToast({ text: launchSummary(launch.items) });
       // On its own, so its Retry can't open everything again.
       run(reload);
@@ -289,9 +324,11 @@ export function App() {
   }
 
   const project = projects?.find((p) => p.id === openId);
+  /** A launch that ends after the user moved on never shows in another project. */
+  const launched = launch?.projectId === openId ? launch : null;
 
   const actions: ProjectActions = {
-    onRecap: settings.aiRecap ? ({ id }) => openProject(id, true) : undefined,
+    onRecap: settings.aiRecap ? ({ id }) => openProject(id, "intelligence") : undefined,
     onOpen: ({ id }) => openProject(id),
     onResume: ({ id }, profileId, actionIds) => resume(id, profileId, false, actionIds),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
@@ -342,7 +379,7 @@ export function App() {
         className={drawer ? "open" : ""}
         onClick={(e) => (e.target as Element).closest("button") && setDrawer(false)}
       >
-        <button className="logo" aria-label="UnFold, go to library" onClick={() => browse({ view: "library", ...noFilters })}>
+        <button className="logo" aria-label="UnFold, go to library" onClick={() => leave(() => browse({ view: "library", ...noFilters }))}>
           <img src={logo} alt="" />
           nFold
         </button>
@@ -352,7 +389,7 @@ export function App() {
               key={view}
               className={query.view === view ? "on" : ""}
               aria-current={query.view === view ? "page" : undefined}
-              onClick={() => browse({ view, ...noFilters })}
+              onClick={() => leave(() => browse({ view, ...noFilters }))}
             >
               <Icon />
               {label}
@@ -367,7 +404,7 @@ export function App() {
               key={id}
               className={query.categoryId === id ? "active" : ""}
               aria-pressed={query.categoryId === id}
-              onClick={() => browse({ categoryId: query.categoryId === id ? null : id })}
+              onClick={() => leave(() => browse({ categoryId: query.categoryId === id ? null : id }))}
             >
               <Dot color={`hsl(${(265 + i * 221) % 360} 80% 70%)`} />
               {name}
@@ -382,7 +419,7 @@ export function App() {
           <button
             className={settingsOpen ? "on" : ""}
             aria-current={settingsOpen ? "page" : undefined}
-            onClick={showSettings}
+            onClick={() => leave(showSettings)}
           >
             <Gear />
             Settings
@@ -418,11 +455,11 @@ export function App() {
               aria-label="Search projects"
               placeholder="Search projects"
               value={query.text}
-              onChange={(e) => browse({ text: e.target.value })}
+              onChange={({ target: { value: text } }) => leave(() => browse({ text }))}
             />
             <kbd aria-hidden>Ctrl K</kbd>
           </label>
-          <button className="primary" onClick={() => setDialog({ kind: "project" })}>
+          <button className="primary" onClick={() => leave(() => setDialog({ kind: "project" }))}>
             <Plus />
             New project
           </button>
@@ -441,7 +478,7 @@ export function App() {
                 Locate folder
               </button>
             )}
-            {failure.noTerminal && <button onClick={showSettings}>Choose a terminal</button>}
+            {failure.noTerminal && <button onClick={() => leave(showSettings)}>Choose a terminal</button>}
             <button onClick={failure.retry}>Retry</button>
             <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
               <X />
@@ -464,8 +501,9 @@ export function App() {
           <Workspace
             key={project.id}
             project={project}
-            recapEntry={recapEntry}
-            onSettings={showSettings}
+            view={view}
+            onView={showView}
+            onSettings={() => leave(showSettings)}
             provider={settings.aiProvider}
             model={!settings.aiRecap ? null : settings.aiProvider === "groq" ? settings.groqModel : settings.aiModel}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
@@ -473,7 +511,7 @@ export function App() {
             resuming={resuming}
             actions={actions}
             run={run}
-            launch={launch}
+            launch={launched}
             onRunAvailable={() => resume(project.id, launch!.profileId, true, launch!.actionIds)}
             onRun={(actionIds) => launching(project.id, () => runAgain(project.id, launch!, actionIds))}
             onApprove={({ actionId, command }) =>
@@ -492,7 +530,7 @@ export function App() {
                 setToast({ text: "Path copied" });
               })
             }
-            onBack={showLibrary}
+            onBack={() => leave(showLibrary)}
             onWrapUp={(checkpoint, hasPinned) => {
               const { progress, nextStep } = checkpoint ?? project;
               // A decision is carried over only from the checkpoint being reused.
@@ -537,7 +575,8 @@ export function App() {
           onOpen={openHit}
           onResume={({ projectId }) => {
             setSwitcher(false);
-            resume(projectId);
+            if (projectId === openId) resume(projectId);
+            else leave(() => resume(projectId));
           }}
           onRestore={(hit) => {
             openHit(hit);
@@ -578,6 +617,22 @@ export function App() {
             closeDialogAnd(reload, "Project removed");
           }}
         />
+      )}
+      {dialog?.kind === "leave" && (
+        <FormDialog
+          title="Leave without saving?"
+          dirty={false}
+          submitLabel="Discard"
+          danger
+          onSave={async () => {}}
+          onSaved={() => {
+            setDialog(null);
+            dialog.go();
+          }}
+          onClose={() => setDialog(null)}
+        >
+          <p>A project fact you were writing isn’t saved. Leaving this project discards it.</p>
+        </FormDialog>
       )}
       {dialog?.kind === "pins" && (
         <ReplacePinDialog

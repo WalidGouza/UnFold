@@ -1974,7 +1974,7 @@ test("M6.5b: Library opens an inline briefing and only Generate calls the model"
   expect(calls("catch_me_up")[0][1]).toEqual({projectId:1,provider:"local",mode:"detailed",selection:selection({checkpointIds:[1]})});
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("region",{name:"Catch me up"})).toBeNull();
-  expect(document.activeElement).toBe(screen.getByRole("button",{name:"Catch me up"}));
+  expect(document.activeElement).toBe(screen.getByRole("heading",{name:"Storefront",level:1}));
   await userEvent.click(screen.getByRole("button",{name:"Catch me up"}));
   expect(screen.getByText("Detailed").getAttribute("aria-pressed")).toBe("true");
 });
@@ -1992,4 +1992,141 @@ test("M6.5b: card menu opens a Git-only recap without checkpoints", async () => 
   await panel.findByText("Branch: main");
   expect(panel.getByText("Generate recap").hasAttribute("disabled")).toBe(false);
   expect(calls("catch_me_up")).toEqual([]);
+});
+
+const atlas = { ...storefront, id: 2, name: "Atlas", rootPath: "D:\\Projects\\Atlas" };
+const views = () => within(screen.getByRole("group", { name: "Project view" }));
+const inView = (name: string) => views().getByRole("button", { name }).getAttribute("aria-pressed") === "true";
+const title = (name: string) => screen.findByRole("heading", { name, level: 1 });
+
+test("S01: Library, project A, Intelligence, Workspace, Library, project B", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.list_projects = () => [storefront, atlas];
+  commands.resume_project = () => [];
+  const page = document.documentElement;
+  render(<App />);
+  await userEvent.type(await screen.findByRole("searchbox", { name: "Search projects" }), "t");
+  page.scrollTop = 120;
+  await userEvent.click(await screen.findByRole("button", { name: "Resume Storefront" }));
+
+  // A resumes, in its Workspace.
+  expect(document.activeElement).toBe(await title("Storefront"));
+  expect(inView("Workspace")).toBe(true);
+  await waitFor(() => expect(calls("resume_project")).toHaveLength(1));
+
+  // Opening Intelligence reads and generates nothing.
+  const filter = await screen.findByRole("searchbox", { name: "Filter history" });
+  await userEvent.type(filter, "a");
+  page.scrollTop = 300;
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  expect(inView("Intelligence")).toBe(true);
+  expect(page.scrollTop).toBe(0);
+  const panel = await screen.findByRole("region", { name: "Catch me up" });
+  expect(document.activeElement).toBe(panel);
+  expect(screen.queryByRole("button", { name: /^Resume/ })).toBeNull();
+  await userEvent.click(within(panel).getByText("Customize context"));
+  await userEvent.click(within(panel).getAllByRole("checkbox")[0]);
+  page.scrollTop = 80;
+
+  // Back in Workspace: same place, same button, same text.
+  await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Catch me up" }));
+  expect(page.scrollTop).toBe(300);
+  expect((filter as HTMLInputElement).value).toBe("a");
+  // The switch keeps the focus, and the choices are still there.
+  await userEvent.click(views().getByRole("button", { name: "Intelligence" }));
+  expect(document.activeElement).toBe(views().getByRole("button", { name: "Intelligence" }));
+  expect(page.scrollTop).toBe(80);
+  expect(within(panel).getAllByRole<HTMLInputElement>("checkbox")[0].checked).toBe(false);
+  await userEvent.click(views().getByRole("button", { name: "Workspace" }));
+
+  // The library is as it was left.
+  await userEvent.click(within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" }));
+  expect(page.scrollTop).toBe(120);
+  expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Search projects" }).value).toBe("t");
+
+  // B opens in its own Workspace, with nothing of A.
+  await userEvent.click(await card("Atlas"));
+  expect(document.activeElement).toBe(await title("Atlas"));
+  expect(inView("Workspace")).toBe(true);
+  expect(page.scrollTop).toBe(0);
+  await screen.findByText("D:\\Projects\\Atlas");
+  expect((await screen.findByRole<HTMLInputElement>("searchbox", { name: "Filter history" })).value).toBe("");
+  await userEvent.click(views().getByRole("button", { name: "Intelligence" }));
+  const other = await screen.findByRole("region", { name: "Catch me up" });
+  await userEvent.click(within(other).getByText("Customize context"));
+  expect(within(other).getAllByRole<HTMLInputElement>("checkbox")[0].checked).toBe(true);
+  expect(calls("resume_project")).toHaveLength(1);
+  expect([...calls("catch_me_up"), ...calls("git_history"), ...calls("list_folder")]).toEqual([]);
+  page.scrollTop = 0;
+});
+
+test("S01: a recap survives a visit to Workspace, and never reaches another project", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.list_projects = () => [storefront, atlas];
+  let answer = (_: unknown) => {};
+  commands.catch_me_up = () => new Promise((resolve) => (answer = resolve));
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(await screen.findByRole("button", { name: "Catch me up" }));
+  await userEvent.click(await screen.findByText("Generate recap"));
+  await userEvent.click(screen.getByRole("button", { name: "Back to Workspace" }));
+  expect(calls("stop_recap")).toEqual([]);
+  await act(async () => answer([{ text: "Written meanwhile.", sources: [1] }]));
+  await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
+  screen.getByText("Written meanwhile.");
+
+  await userEvent.click(screen.getByText("Regenerate"));
+  await userEvent.click(within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" }));
+  expect(calls("stop_recap")).toHaveLength(1);
+  await userEvent.click(await card("Atlas"));
+  await title("Atlas");
+  await userEvent.click(views().getByRole("button", { name: "Intelligence" }));
+  await act(async () => answer([{ text: "Too late.", sources: [1] }]));
+  await screen.findByText("Generate recap");
+  expect(screen.queryByText("Too late.")).toBeNull();
+});
+
+test("S01: a launch that ends late never shows in another project", async () => {
+  commands.list_projects = () => [storefront, atlas];
+  let answer = (_: unknown) => {};
+  commands.resume_project = () => new Promise((resolve) => (answer = resolve));
+  render(<App />);
+  await userEvent.click(within(await screen.findByRole("region", { name: "Storefront" })).getByRole("button", { name: /^Resume/ }));
+  await title("Storefront");
+  await userEvent.click(within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" }));
+  await userEvent.click(await card("Atlas"));
+  await title("Atlas");
+  await act(async () => answer([{ actionId: 9, kind: "website", name: "Docs of A", state: "failed", message: "No", command: null }]));
+  expect(screen.queryByText("Docs of A")).toBeNull();
+});
+
+test("S01: leaving a project asks before it drops a fact being written", async () => {
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Write a fact" }));
+  const back = within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" });
+  const text = screen.getByLabelText("What should UnFold remember?");
+  await userEvent.type(text, "Sells tea");
+  // The other view keeps it.
+  await userEvent.click(views().getByRole("button", { name: "Intelligence" }));
+  await userEvent.click(back);
+  const dialog = () => within(screen.getByRole("dialog", { name: "Leave without saving?" }));
+  await userEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+  await userEvent.click(views().getByRole("button", { name: "Workspace" }));
+  expect((text as HTMLTextAreaElement).value).toBe("Sells tea");
+  await userEvent.click(back);
+  await userEvent.click(dialog().getByRole("button", { name: "Discard" }));
+  expect(screen.queryByRole("group", { name: "Project view" })).toBeNull();
+});
+
+test("an archived project has only its Workspace", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  commands.list_projects = () => [{ ...storefront, archived: true }];
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Archive" }));
+  await openWorkspace();
+  expect(screen.queryByRole("group", { name: "Project view" })).toBeNull();
+  await screen.findByRole("heading", { name: "Checkpoint history" });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
-import { Sparkles, ArrowRightCircle, X, SlidersHorizontal, FileText, GitCommitHorizontal, Clock3 } from "lucide-react";
+import { Sparkles, ArrowRightCircle, SlidersHorizontal, FileText, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Evidence, Pin, ProjectOverview } from "./Overview";
 import { factLabel, freshness } from "./ProjectMemory";
 import { MAX_TEXT, aboutStep, leaveOut, placeOf, startsFirst } from "./context";
@@ -8,20 +8,16 @@ import { Time } from "./ui";
 
 export function RecapButton({
   project,
-  expanded,
   onClick,
 }: {
   project: Project;
-  expanded?: boolean;
   onClick: () => void;
 }) {
   const days = Math.floor((Date.now() - project.lastActivityAt) / 86400000);
   return (
     <button
-      id={expanded === undefined ? undefined : "recap-trigger"}
       className={"catch-action" + (days >= 7 ? " returning" : "")}
       aria-label="Catch me up"
-      aria-expanded={expanded}
       onClick={onClick}
     >
       <Sparkles aria-hidden /> Catch me up{days >= 30 && <span>{days} days away</span>}
@@ -56,14 +52,16 @@ type Props = {
   /** Nothing while Catch me up is off. The overview works without it. */
   model: string | null;
   /** Opens on the project overview, whatever mode was used last. */
-  overview?: boolean;
+  overview?: number;
   root: string;
   types: ProjectType[];
   onUnderstand: () => void;
   /** The user agreed to send ticked files and facts of this project to Groq. */
   filesOnline: boolean;
   onFilesOnline: (on: boolean) => void;
-  onClose: () => void;
+  /** False while Workspace is in front. The choices and a running recap stay. */
+  shown: boolean;
+  onLeave: () => void;
 };
 
 function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
@@ -95,10 +93,10 @@ function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
  * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, provider, model, onClose, selected, working, overview, root, types, onUnderstand, filesOnline, onFilesOnline }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, filesOnline, onFilesOnline }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
-    if (overview) return "overview";
+    if (overview || !model) return "overview";
     const stored = localStorage.getItem(key);
     return stored === "detailed" || stored === "overview" ? stored : "quick";
   });
@@ -114,8 +112,7 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
   const [loading, setLoading] = useState(!!selected?.length);
   const active = useRef(false);
   useEffect(() => {
-    panel.current?.focus({ preventScroll: true });
-    panel.current?.scrollIntoView?.({ block: "nearest" });
+    if (!document.activeElement?.closest(".views")) panel.current?.focus({ preventScroll: true });
   }, [selected]);
   const candidates = checkpoints.filter((_, i) => older || i < 3);
   const decided = checkpoints.filter((c, i) => c.decision && (older || i < 3 || c.decisionPinned));
@@ -142,6 +139,20 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
   const [reading, setReading] = useState(false);
   const [fileProblem, setFileProblem] = useState("");
   const readingNow = useRef(false);
+
+  // Asked for again from Workspace, whatever mode is open.
+  useEffect(() => {
+    if (!overview || mode === "overview") return;
+    setMode("overview");
+    setRecap(null);
+    setProblem(null);
+  }, [overview]);
+  // Facts and approved files can have changed in Workspace.
+  const shownBefore = useRef(shown);
+  useEffect(() => {
+    if (shown && !shownBefore.current) setFactRevision((n) => n + 1);
+    shownBefore.current = shown;
+  }, [shown]);
 
   const latest = checkpoints[0];
   const nextStep = latest?.nextStep ?? "";
@@ -345,7 +356,7 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          onClose();
+          onLeave();
         }
       }}
     >
@@ -355,9 +366,6 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
           Catch me up
         </h2>
         <small>{model ? `${groq ? "Online · Groq" : "Local"} · ${model}` : "No model · From your files only"}</small>
-        <button onClick={onClose} aria-label="Close recap">
-          <X />
-        </button>
       </div>
       {model && <div className="brief-options">
         <div role="group" aria-label="Recap mode">

@@ -103,7 +103,7 @@ function CardTools({ project, actions }: Props) {
   useEffect(() => {
     if (!open) return;
     const outside = (e: Event) => {
-      if (!root.current!.contains(e.target as Node)) setOpen(false);
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
