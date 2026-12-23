@@ -8,7 +8,7 @@ export function factLabel({ kind, about }: { kind: FactKind; about: string }) {
   return about || "Project folder";
 }
 
-const freshness: Record<Freshness, string> = {
+export const freshness: Record<Freshness, string> = {
   current: "Unchanged since",
   changed: "The file changed since",
   deleted: "The file was deleted or moved",
@@ -33,10 +33,11 @@ type Props = {
   root: string;
   /** Goes up each time an analysis is remembered. */
   revision: number;
+  onOverview: () => void;
 };
 
 /** What the user said, and what the remembered files say. Shown apart, because either can be wrong. */
-export function ProjectMemory({ projectId, root, revision }: Props) {
+export function ProjectMemory({ projectId, root, revision, onOverview }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
   const [states, setStates] = useState<Record<string, Freshness>>({});
@@ -275,6 +276,7 @@ export function ProjectMemory({ projectId, root, revision }: Props) {
               <button disabled={saving} onClick={() => refresh(true)}>
                 Verify all files
               </button>
+              <button onClick={onOverview}>See the overview</button>
             </>
           )}
           <small>

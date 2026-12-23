@@ -106,7 +106,7 @@ pub enum Freshness {
 }
 
 /// The first paragraph of prose, without titles, badges, lists, tables or code.
-fn first_paragraph(text: &str) -> Option<String> {
+pub(crate) fn first_paragraph(text: &str) -> Option<String> {
     let mut code_block = false;
     let mut words: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim) {

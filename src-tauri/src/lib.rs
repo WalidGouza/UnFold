@@ -6,6 +6,7 @@ mod inventory;
 mod launch;
 mod library;
 mod memory;
+mod overview;
 mod platform;
 mod recap;
 mod refresh;
@@ -27,6 +28,7 @@ use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use memory::{Approved, FactKind, Freshness, Memory};
+use overview::Overview;
 use recap::{GitHistory, Statement};
 use refresh::Refreshed;
 use settings::{BackupSummary, Settings};
@@ -66,19 +68,12 @@ async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
 async fn catch_me_up(
     library: State<'_, Library>,
     project_id: i64,
-    checkpoint_ids: Vec<i64>,
-    commit_ids: Vec<String>,
+    selection: recap::Selection,
     mode: Option<recap::Mode>,
     provider: settings::Provider,
 ) -> Result<Vec<Statement>> {
     library
-        .briefing(
-            project_id,
-            checkpoint_ids,
-            commit_ids,
-            mode.unwrap_or_default(),
-            provider,
-        )
+        .briefing(project_id, selection, mode.unwrap_or_default(), provider)
         .await
 }
 
@@ -161,6 +156,16 @@ async fn preview_sources(
 #[tauri::command]
 async fn project_memory(library: State<'_, Library>, project_id: i64) -> Result<Memory> {
     library.project_memory(project_id).await
+}
+
+/// Reads the approved excerpts again, and says what they tell about the project. No model.
+#[tauri::command]
+async fn project_overview(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+) -> Result<Option<Overview>> {
+    library.project_overview(project_id, &root).await
 }
 
 #[tauri::command]
@@ -704,6 +709,7 @@ pub fn run() {
             set_project_types,
             project_memory,
             check_sources,
+            project_overview,
             remember_analysis,
             refresh_analysis,
             forget_analysis,

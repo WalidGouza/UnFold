@@ -64,7 +64,7 @@ type Props = {
 
 export function Workspace(props: Props) {
   const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
-  const [brief, setBrief] = useState<{ selected?: string[] } | null>(props.recapEntry ? {} : null);
+  const [brief, setBrief] = useState<{ selected?: string[]; overview?: boolean } | null>(props.recapEntry ? {} : null);
   const [listing, setListing] = useState(false);
   const closeListing = () => {
     setListing(false);
@@ -75,7 +75,16 @@ export function Workspace(props: Props) {
   const [loaded, setLoaded] = useState(false);
   const closeBrief = () => {
     setBrief(null);
-    document.getElementById("recap-trigger")?.focus();
+    (document.getElementById("recap-trigger") ?? document.getElementById("understand-trigger"))?.focus();
+  };
+  // The two read the same folder, one at a time.
+  const showOverview = () => {
+    setListing(false);
+    setBrief({ overview: true });
+  };
+  const showListing = () => {
+    setBrief(null);
+    setListing(true);
   };
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
@@ -267,9 +276,9 @@ export function Workspace(props: Props) {
         />
       )}
 
-      {brief && props.model && !project.archived && (loaded ? (
-        <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected])}
-          selected={brief.selected} projectId={project.id} checkpoints={checkpoints}
+      {brief && (props.model || brief.overview) && !project.archived && (loaded ? (
+        <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, brief.overview])}
+          selected={brief.selected} overview={brief.overview} root={project.rootPath} types={project.types} onUnderstand={showListing} projectId={project.id} checkpoints={checkpoints}
           provider={props.provider} model={props.model} onClose={closeBrief} working={working} />
       ) : <p role="status">Loading checkpoints…</p>)}
 
@@ -307,6 +316,7 @@ export function Workspace(props: Props) {
           root={project.rootPath}
           types={project.types}
           onTypes={(types) => actions.onTypes(project, types)}
+          onOverview={showOverview}
           onClose={closeListing}
         />
       )}
@@ -330,6 +340,12 @@ export function Workspace(props: Props) {
             )}
           </div>
           <p>{project.progress || "No progress note yet."}</p>
+          {loaded && !checkpoints.length && !project.archived && (
+            <button onClick={showOverview}>
+              <FolderSearch />
+              What is this project?
+            </button>
+          )}
           {decisions.map((checkpoint) => (
             <div key={checkpoint.id} className="decision">
               <small>

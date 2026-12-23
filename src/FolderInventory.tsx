@@ -15,6 +15,7 @@ type Props = {
   /** The user's correction, which needs no list. */
   types: ProjectType[];
   onTypes: (types: ProjectType[]) => void;
+  onOverview: () => void;
   onClose: () => void;
 };
 
@@ -22,7 +23,7 @@ type Props = {
  * Asks before the folder is read, then shows what was found and why. The list lives here only,
  * so closing forgets it. Mounted per project and folder.
  */
-export function FolderInventory({ projectId, root, types, onTypes, onClose }: Props) {
+export function FolderInventory({ projectId, root, types, onTypes, onOverview, onClose }: Props) {
   const panel = useRef<HTMLElement>(null);
   const [scope, setScope] = useState("");
   const [count, setCount] = useState<number | null>(null);
@@ -100,7 +101,7 @@ export function FolderInventory({ projectId, root, types, onTypes, onClose }: Pr
       </div>
 
       <Correction types={types} onSave={onTypes} />
-      <ProjectMemory projectId={projectId} root={root} revision={remembered} />
+      <ProjectMemory projectId={projectId} root={root} revision={remembered} onOverview={onOverview} />
 
       {!inventory && (
         <>

@@ -502,6 +502,21 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .facts li { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; padding:14px; border:1px solid var(--line); border-radius:16px; }
 .facts li > .flex { margin-top:4px; align-self:end; }
 .facts :is(p,small) { overflow-wrap:anywhere; }
+.overview { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+.overview [role=group] { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.overview :is(h3,p,dl) { margin:0; overflow-wrap:anywhere; }
+.overview > button { justify-self:start; }
+.overview dl { display:block; }
+.overview dt { margin-top:10px; }
+.overview dd { margin:0; overflow-wrap:anywhere; }
+.overview details [role=group] { margin-top:14px; }
+.facts details { margin:0; padding:0; min-width:0; }
+.facts summary { font-size:13px; font-weight:450; color:var(--sub); overflow-wrap:anywhere; }
+.facts form { display:grid; gap:10px; }
+.briefing pre { max-height:260px; overflow:auto; margin:8px 0 0; padding:12px; border-radius:12px; background:var(--fill); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.brief-hint { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 14px; border-radius:14px; background:var(--tint); }
+.brief-hint p { flex:1 1 300px; margin:0; overflow-wrap:anywhere; }
+.briefing .excerpt { display:block; max-height:140px; overflow:auto; margin-top:6px; font-size:13px; color:var(--sub); white-space:pre-wrap; }
 .facts .conflict { display:grid; gap:4px; padding:10px 12px; border-radius:12px; background:var(--fill); }
 
 /* Choosing files, then reviewing what was taken from them. */

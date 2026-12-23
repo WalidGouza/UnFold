@@ -189,7 +189,9 @@ export function Excerpts({ projectId, root, sources, onRemembered }: Props) {
           Remembering keeps these facts, the names, sizes and dates of the files, and where the excerpts are. It also keeps
           the names of the other readable files, to tell you about new ones. It never keeps the excerpts, and it
           replaces what was remembered from files before. From then on, opening this panel checks if those files
-          changed, and Refresh reads the changed ones again. You can forget all of it at any time.
+          changed, and Refresh reads the changed ones again. Catch me up can open the kept excerpts again to show
+          them. Only if you generate a recap do the ones you tick go to a model, on this computer. You can forget
+          all of it at any time.
         </small>
         {problem && <p role="alert">{problem}</p>}
         <div className="flex">

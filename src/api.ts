@@ -124,7 +124,18 @@ export type Settings = {
 
 /** One generated sentence and the checkpoints it cites. */
 export type RecapMode = "quick" | "detailed" | "overview";
-export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion"; text: string; sources: number[]; commits?: string[] };
+export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion" | "purpose" | "structure" | "startup" | "questions"; text: string; sources: number[]; commits?: string[]; /** `F1` is the first excerpt sent. */ files?: string[]; facts?: number[] };
+/** What goes to the model. Rust reads the text itself, and refuses what changed since it was shown. */
+export type Selection = {
+  /** Progress and next step. */
+  checkpointIds: number[];
+  /** The checkpoints whose decision goes. */
+  decisionIds: number[];
+  commitIds: string[];
+  facts: { id: number; updatedAt: number }[];
+  files: { path: string; place: string }[];
+  revision: number | null;
+};
 export type Commit = { id: string; date: string; subject: string };
 export type RepositoryReport = {
   branch: string | null;
@@ -215,6 +226,26 @@ export type Memory = {
     sources: { path: string; places: string[]; readAt: number }[];
     claims: (Claim & { id: number; path: string })[];
   } | null;
+};
+/** A quote from an approved file, and where it is. */
+export type Point = { text: string; path: string; place: string };
+/** What the approved files say, by fixed rules. Built again each time, and never stored. */
+export type Overview = {
+  /** Which review of the files this quotes. */
+  revision: number;
+  types: Identity["types"];
+  /** Folders directly in the project, with their file counts. The empty name is the project folder. */
+  map: [string, number][];
+  entries: string[];
+  recent: [string, number][];
+  partial: boolean;
+  openings: Point[];
+  headings: Point[];
+  startup: Point[];
+  questions: Point[];
+  gaps: { missing: string; suggest: string[] }[];
+  skipped: { path: string; why: string }[];
+  excerpts: Point[];
 };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
@@ -354,8 +385,8 @@ export const api = {
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
   /** Reads only and keeps nothing. */
-  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[], mode: RecapMode, provider: Provider) =>
-    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds, mode, provider }),
+  catchMeUp: (projectId: number, selection: Selection, mode: RecapMode, provider: Provider) =>
+    invoke<Statement[]>("catch_me_up", { projectId, selection, mode, provider }),
   /** The key itself never comes back. An empty key deletes the saved one. */
   hasGroqKey: () => invoke<boolean>("has_groq_key"),
   saveGroqKey: (key: string) => invoke<void>("save_groq_key", { key }),
@@ -376,6 +407,8 @@ export const api = {
   previewSources: (projectId: number, root: string, paths: string[], level: Level) =>
     invoke<SourceDocument[]>("preview_sources", { projectId, root, paths, level }),
   projectMemory: (projectId: number) => invoke<Memory>("project_memory", { projectId }),
+  /** Opens the approved files again. Null until there are some. */
+  projectOverview: (projectId: number, root: string) => invoke<Overview | null>("project_overview", { projectId, root }),
   /** Compares sizes and dates of the remembered files. */
   checkSources: (projectId: number) => invoke<[string, Freshness][]>("check_sources", { projectId }),
   /** Replaces what was remembered with these reviewed excerpts. */

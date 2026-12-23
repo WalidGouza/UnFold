@@ -168,9 +168,13 @@ pub(crate) fn look(root: &Path, path: &str) -> Look {
     }
 }
 
+pub(crate) fn scan_all(root: &Path, stop: &AtomicBool) -> Result<Inventory> {
+    scan(root, "", MAX_ENTRIES, stop, |_| {})
+}
+
 /// The files that could be read, and whether the folder holds more than one list can.
 pub(crate) fn file_names(root: &Path, stop: &AtomicBool) -> Result<(Vec<String>, bool)> {
-    let found = scan(root, "", MAX_ENTRIES, stop, |_| {})?;
+    let found = scan_all(root, stop)?;
     let readable = found.sources.into_iter().filter(|source| source.readable);
     Ok((
         readable.map(|source| source.path).collect(),
