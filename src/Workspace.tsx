@@ -1,13 +1,15 @@
-import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Resource, type Setup, api } from "./api";
+import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type Resource, type Setup, api } from "./api";
 import type { Launch } from "./App";
+import { FolderInventory } from "./FolderInventory";
+import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
 import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
 import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, ResumeWithDialog, countActions } from "./ProfileDialogs";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
-import { CatchMeUpDialog } from "./Recap";
+import { Briefing, RecapButton } from "./Recap";
 import { RemoveResourceDialog, ResourceDialog, ResourcesDialog } from "./ResourceDialogs";
 import { Dot, Time } from "./ui";
 
@@ -18,8 +20,7 @@ type OpenDialog =
   | { kind: "removeResource"; resource: Resource }
   | { kind: "profile"; profile?: Profile; copy?: boolean; actionId?: number; back: boolean }
   | { kind: "removeProfile"; profile: Profile }
-  | { kind: "resumeWith" }
-  | { kind: "recap" };
+  | { kind: "resumeWith" };
 
 const changeText: Record<Change, [string, string]> = {
   metadataChanged: ["Metadata changed", "Its size or date differs from the last checkpoint."],
@@ -29,8 +30,16 @@ const changeText: Record<Change, [string, string]> = {
   noBaseline: ["No baseline", "Save a checkpoint to compare from there."],
 };
 
+function gitText({ problem, branch, head, total }: NonNullable<Checkpoint["git"]>) {
+  if (problem) return `Unavailable. ${problem}`;
+  const changed = total === 1 ? "1 changed path" : `${total} changed paths`;
+  return [branch ?? "Detached HEAD", head?.slice(0, 8) ?? "No commits yet", changed].join(" · ");
+}
+
 type Props = {
   project: Project;
+  recapEntry: boolean;
+  onSettings: () => void;
   backLabel: string;
   resuming: boolean;
   actions: ProjectActions;
@@ -46,7 +55,8 @@ type Props = {
   onBack: () => void;
   /** Where a Quick Switch result was found, to show once it has loaded. */
   target?: { kind: string; id: number | null } | null;
-  /** The local model for Catch me up, or nothing while it's off. */
+  /** Where Catch me up runs, and its model, or nothing while it's off. */
+  provider: Provider;
   model: string | null;
   /** Without a checkpoint, the draft starts from the latest values. */
   onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean) => void;
@@ -54,6 +64,28 @@ type Props = {
 
 export function Workspace(props: Props) {
   const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack } = props;
+  const [brief, setBrief] = useState<{ selected?: string[]; overview?: boolean } | null>(props.recapEntry ? {} : null);
+  const [listing, setListing] = useState(false);
+  const closeListing = () => {
+    setListing(false);
+    document.getElementById("understand-trigger")?.focus();
+  };
+  const [working, setWorking] = useState<string>();
+  useEffect(() => setWorking(undefined), [project.rootPath]);
+  const [loaded, setLoaded] = useState(false);
+  const closeBrief = () => {
+    setBrief(null);
+    (document.getElementById("recap-trigger") ?? document.getElementById("understand-trigger"))?.focus();
+  };
+  // The two read the same folder, one at a time.
+  const showOverview = () => {
+    setListing(false);
+    setBrief({ overview: true });
+  };
+  const showListing = () => {
+    setBrief(null);
+    setListing(true);
+  };
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
@@ -72,7 +104,13 @@ export function Workspace(props: Props) {
 
   // Saving a checkpoint moves lastActivityAt, which reloads the history.
   useEffect(() => {
-    run(async () => setCheckpoints(await api.listCheckpoints(project.id)));
+    let live = true;
+    setLoaded(false);
+    run(async () => {
+      const rows = await api.listCheckpoints(project.id);
+      if (live) { setCheckpoints(rows); setLoaded(true); }
+    });
+    return () => { live = false; };
   }, [project.id, project.lastActivityAt]);
 
   const loadSetup = () => run(async () => setSetup(await api.getSetup(project.id)), project.id);
@@ -173,12 +211,6 @@ export function Workspace(props: Props) {
           {backLabel}
         </button>
         <ProjectTools project={project} actions={actions} />
-        {!project.archived && (
-          <button onClick={() => wrapUp()}>
-            <Check />
-            Wrap up
-          </button>
-        )}
       </div>
 
       <Hero
@@ -201,6 +233,10 @@ export function Workspace(props: Props) {
         ) : (
           <>
             <ResumeButton project={project} actions={actions} resuming={resuming} profileId={chosenId} />
+            {props.model ? (
+              <RecapButton project={project} expanded={!!brief} onClick={() => brief ? closeBrief() : setBrief({})}/>
+            ) : <button className="recap-settings" onClick={props.onSettings} title="Enable local Catch me up in Settings">Recap settings</button>}
+            <button onClick={() => wrapUp()}><Check />Wrap up</button>
             {usable.length > 0 && (
               <select
                 aria-label="Launch profile"
@@ -240,6 +276,12 @@ export function Workspace(props: Props) {
         />
       )}
 
+      {brief && (props.model || brief.overview) && !project.archived && (loaded ? (
+        <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, brief.overview])}
+          selected={brief.selected} overview={brief.overview} root={project.rootPath} types={project.types} onUnderstand={showListing} projectId={project.id} checkpoints={checkpoints}
+          provider={props.provider} model={props.model} onClose={closeBrief} working={working} />
+      ) : <p role="status">Loading checkpoints…</p>)}
+
       <section className="line" aria-label="Project folder">
         <code>{project.rootPath}</code>
         <button title="Copy path" aria-label="Copy path" onClick={onCopyPath}>
@@ -255,11 +297,31 @@ export function Workspace(props: Props) {
               <Terminal />
               Terminal
             </button>
+            <button
+              id="understand-trigger"
+              aria-expanded={listing}
+              onClick={() => (listing ? closeListing() : setListing(true))}
+            >
+              <FolderSearch />
+              Understand this project
+            </button>
           </>
         )}
       </section>
 
-      <div className="columns">
+      {listing && !project.archived && (
+        <FolderInventory
+          key={project.rootPath}
+          projectId={project.id}
+          root={project.rootPath}
+          types={project.types}
+          onTypes={(types) => actions.onTypes(project, types)}
+          onOverview={showOverview}
+          onClose={closeListing}
+        />
+      )}
+
+      <div className="columns overview-row">
         <section>
           <h2>
             <NotebookPen aria-hidden />
@@ -278,6 +340,12 @@ export function Workspace(props: Props) {
             )}
           </div>
           <p>{project.progress || "No progress note yet."}</p>
+          {loaded && !checkpoints.length && !project.archived && (
+            <button onClick={showOverview}>
+              <FolderSearch />
+              What is this project?
+            </button>
+          )}
           {decisions.map((checkpoint) => (
             <div key={checkpoint.id} className="decision">
               <small>
@@ -304,6 +372,19 @@ export function Workspace(props: Props) {
             </button>
           )}
         </section>
+      {!project.archived && (
+        <RepositoryPanel
+          key={JSON.stringify([project.id, project.rootPath])}
+          projectId={project.id}
+          checkpoints={checkpoints}
+          remember={project.gitSnapshots}
+          onRemember={(on) => actions.onRememberGit(project, on)}
+          onChecked={setWorking}
+          onRecap={props.model ? (selected) => setBrief({selected}) : undefined}
+        />
+      )}
+      </div>
+      <div className="columns">
         <section>
           <div className="line">
             <h2>
@@ -380,55 +461,6 @@ export function Workspace(props: Props) {
               </button>
             </div>
           )}
-        </section>
-        <section>
-          <h2>
-            <History aria-hidden />
-            Checkpoint history
-          </h2>
-          {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
-          {checkpoints.length > 0 && (
-            <div className="line filters">
-              <input
-                type="search"
-                aria-label="Filter history"
-                placeholder="Filter history"
-                value={historyText}
-                onChange={(e) => setHistoryText(e.target.value)}
-              />
-              <button
-                aria-pressed={decisionsOnly}
-                className={decisionsOnly ? "on" : ""}
-                onClick={() => setDecisionsOnly(!decisionsOnly)}
-              >
-                <Scale />
-                Decisions
-              </button>
-              {props.model && <button onClick={() => setDialog({ kind: "recap" })}>Catch me up</button>}
-            </div>
-          )}
-          {checkpoints.length > 0 && history.length === 0 && <p>No checkpoints match.</p>}
-          {history.map((checkpoint) => (
-            <details key={checkpoint.id} id={`checkpoint-${checkpoint.id}`}>
-              <summary>
-                <Time at={checkpoint.createdAt} />
-              </summary>
-              {checkpoint.progress && <p>{checkpoint.progress}</p>}
-              <p>Next step · {checkpoint.nextStep || "None"}</p>
-              {checkpoint.decision && <p>Decision · {checkpoint.decision}</p>}
-              {!project.archived && (
-                <div className="flex">
-                  <button onClick={() => wrapUp(checkpoint)}>Reuse as draft</button>
-                  {checkpoint.decision && (
-                    <button aria-pressed={checkpoint.decisionPinned} onClick={() => pinDecision(checkpoint, !checkpoint.decisionPinned)}>
-                      <Pin />
-                      {checkpoint.decisionPinned ? "Pinned" : "Pin decision"}
-                    </button>
-                  )}
-                </div>
-              )}
-            </details>
-          ))}
         </section>
         <section>
           <div className="line">
@@ -522,6 +554,56 @@ export function Workspace(props: Props) {
             </div>
           )}
         </section>
+        <section className="history-panel">
+          <h2>
+            <History aria-hidden />
+            Checkpoint history
+          </h2>
+          {checkpoints.length === 0 && <p>Your saved notes will appear here.</p>}
+          {checkpoints.length > 0 && (
+            <div className="line filters">
+              <input
+                type="search"
+                aria-label="Filter history"
+                placeholder="Filter history"
+                value={historyText}
+                onChange={(e) => setHistoryText(e.target.value)}
+              />
+              <button
+                aria-pressed={decisionsOnly}
+                className={decisionsOnly ? "on" : ""}
+                onClick={() => setDecisionsOnly(!decisionsOnly)}
+              >
+                <Scale />
+                Decisions
+              </button>
+
+            </div>
+          )}
+          {checkpoints.length > 0 && history.length === 0 && <p>No checkpoints match.</p>}
+          {history.map((checkpoint) => (
+            <details key={checkpoint.id} id={`checkpoint-${checkpoint.id}`}>
+              <summary>
+                <Time at={checkpoint.createdAt} />
+              </summary>
+              {checkpoint.progress && <p>{checkpoint.progress}</p>}
+              <p>Next step · {checkpoint.nextStep || "None"}</p>
+              {checkpoint.decision && <p>Decision · {checkpoint.decision}</p>}
+              {checkpoint.git && <p>Git · {gitText(checkpoint.git)}</p>}
+              {!project.archived && (
+                <div className="flex">
+                  <button onClick={() => wrapUp(checkpoint)}>Reuse as draft</button>
+                  {checkpoint.decision && (
+                    <button aria-pressed={checkpoint.decisionPinned} onClick={() => pinDecision(checkpoint, !checkpoint.decisionPinned)}>
+                      <Pin />
+                      {checkpoint.decisionPinned ? "Pinned" : "Pin decision"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </details>
+          ))}
+        </section>
       </div>
 
       {/* One dialog at a time: each kind is its own component, so changing the kind opens a new dialog. */}
@@ -583,9 +665,6 @@ export function Workspace(props: Props) {
           }}
           onClose={() => setDialog(null)}
         />
-      )}
-      {dialog?.kind === "recap" && props.model && (
-        <CatchMeUpDialog projectId={project.id} checkpoints={checkpoints} model={props.model} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "removeProfile" && (
         <RemoveProfileDialog

@@ -63,6 +63,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [switcher, setSwitcher] = useState(false);
   /** The checkpoint, resource or profile a Quick Switch result points to. */
+  const [recapEntry, setRecapEntry] = useState(false);
   const [target, setTarget] = useState<{ kind: Hit["kind"]; id: number | null } | null>(null);
 
   const [drawer, setDrawer] = useState(false);
@@ -206,7 +207,8 @@ export function App() {
     }
   }, [openId]);
 
-  function openProject(projectId: number) {
+  function openProject(projectId: number, recap = false) {
+    setRecapEntry(recap);
     if (openId === null) leftLibraryAt.current = { projectId, scroll: document.documentElement.scrollTop };
     setFailure(null);
     setDialog(null);
@@ -289,6 +291,7 @@ export function App() {
   const project = projects?.find((p) => p.id === openId);
 
   const actions: ProjectActions = {
+    onRecap: settings.aiRecap ? ({ id }) => openProject(id, true) : undefined,
     onOpen: ({ id }) => openProject(id),
     onResume: ({ id }, profileId, actionIds) => resume(id, profileId, false, actionIds),
     onOpenFolder: ({ id }) => run(() => api.openFolder(id), id),
@@ -297,6 +300,18 @@ export function App() {
       saveThenReload(
         () => api.setTracking(id, on),
         on ? "Change tracking on. Pick the files to compare." : "Change tracking off",
+        id,
+      ),
+    onTypes: ({ id }, types) =>
+      saveThenReload(
+        () => api.setProjectTypes(id, types),
+        types.length ? "Project type saved" : "Project type removed",
+        id,
+      ),
+    onRememberGit: ({ id }, on) =>
+      saveThenReload(
+        () => api.setGitSnapshots(id, on),
+        on ? "Git state is saved from the next checkpoint" : "Saved Git states deleted",
         id,
       ),
     onPin: (project) => {
@@ -443,7 +458,10 @@ export function App() {
           <Workspace
             key={project.id}
             project={project}
-            model={settings.aiRecap ? settings.aiModel : null}
+            recapEntry={recapEntry}
+            onSettings={showSettings}
+            provider={settings.aiProvider}
+            model={!settings.aiRecap ? null : settings.aiProvider === "groq" ? settings.groqModel : settings.aiModel}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
             target={target}
             resuming={resuming}
@@ -580,7 +598,9 @@ export function App() {
           initial={dialog.initial}
           hasPinned={dialog.hasPinned}
           onClose={() => setDialog(null)}
-          onSaved={() => closeDialogAnd(reload, "Checkpoint saved")}
+          onSaved={(gitProblem) =>
+            closeDialogAnd(reload, gitProblem ? `Checkpoint saved, without its Git state. ${gitProblem}` : "Checkpoint saved")
+          }
         />
       )}
     </>

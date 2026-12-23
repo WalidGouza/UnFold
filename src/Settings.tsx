@@ -1,4 +1,4 @@
-import { Download, LayoutGrid, Monitor, Moon, Sparkles, Sun, SunMoon, Terminal, Upload } from "lucide-react";
+import { Cpu, Download, KeyRound, LayoutGrid, Monitor, Moon, Sparkles, Sun, SunMoon, Terminal, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type BackupSummary, type Settings, api } from "./api";
 import { Landscape } from "./Cover";
@@ -43,9 +43,25 @@ type Props = {
 export function SettingsPage({ settings, onChange, run, notify, onRestored }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [restoring, setRestoring] = useState<{ file: string; summary: BackupSummary } | null>(null);
+  const [groqKey, setGroqKey] = useState("");
+  const [hasKey, setHasKey] = useState(false);
+  const groq = settings.aiProvider === "groq";
   const change = (part: Partial<Settings>) => onChange({ ...settings, ...part });
 
   useEffect(() => heading.current!.focus({ preventScroll: true }), []);
+
+  useEffect(() => {
+    if (settings.aiRecap && groq) run(async () => setHasKey(await api.hasGroqKey()));
+    // `run` is new on every render.
+  }, [settings.aiRecap, groq]);
+
+  const saveKey = (key: string) =>
+    run(async () => {
+      await api.saveGroqKey(key);
+      setGroqKey("");
+      setHasKey(!!key);
+      notify(key ? "Groq key saved" : "Groq key removed");
+    });
 
   const exportBackup = () =>
     run(async () => {
@@ -152,14 +168,13 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
       </section>
 
       <section aria-labelledby="ai">
-        <h2 id="ai">Local AI</h2>
+        <h2 id="ai">AI</h2>
         <label className="setting">
           <Sparkles aria-hidden />
           <span>
             <b>Catch me up</b>
             <small>
-              A short recap of the notes you choose, written by a model on this computer. Needs Ollama, installed
-              separately. Nothing is sent online, and nothing is saved.
+              Show Catch me up in the Library and workspace. Generate a briefing from selected notes and optional Git history with the provider you choose. UnFold remembers the mode, not the generated text.
             </small>
           </span>
           <input
@@ -171,14 +186,74 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
           />
         </label>
         {settings.aiRecap && (
-          <label className="setting">
-            <Sparkles aria-hidden />
-            <span>
-              <b>Model</b>
-              <small>One you already downloaded, for example with: ollama pull qwen3:4b</small>
-            </span>
-            <input value={settings.aiModel} onChange={(e) => change({ aiModel: e.target.value })} />
-          </label>
+          <>
+            <label className="setting">
+              <Cpu aria-hidden />
+              <span>
+                <b>Provider</b>
+                <small>
+                  {groq
+                    ? "Online. The notes and commit messages you select are sent to Groq each time you generate."
+                    : "Ollama on this computer. Your notes stay here."}
+                </small>
+              </span>
+              <select
+                value={settings.aiProvider}
+                onChange={(e) => change({ aiProvider: e.target.value as Settings["aiProvider"] })}
+              >
+                <option value="local">Local (Ollama)</option>
+                <option value="groq">Groq (online)</option>
+              </select>
+            </label>
+            <label className="setting">
+              <Sparkles aria-hidden />
+              <span>
+                <b>Model</b>
+                <small>
+                  {groq
+                    ? "One that supports strict structured outputs, like openai/gpt-oss-120b."
+                    : "One you already downloaded, for example with: ollama pull qwen3:4b"}
+                </small>
+              </span>
+              {groq ? (
+                <input value={settings.groqModel} onChange={(e) => change({ groqModel: e.target.value })} />
+              ) : (
+                <input value={settings.aiModel} onChange={(e) => change({ aiModel: e.target.value })} />
+              )}
+            </label>
+            {groq && (
+              <form
+                className="setting"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (groqKey.trim()) saveKey(groqKey.trim());
+                }}
+              >
+                <KeyRound aria-hidden />
+                <span>
+                  <b>Groq key</b>
+                  <small>
+                    {hasKey ? "A key is saved" : "No key saved yet. Create one at console.groq.com. It is kept"} in
+                    Windows Credential Manager, never in UnFold’s data or backups.
+                  </small>
+                </span>
+                <input
+                  type="password"
+                  aria-label="Groq key"
+                  autoComplete="off"
+                  placeholder={hasKey ? "Replace the key" : "Paste your key"}
+                  value={groqKey}
+                  onChange={(e) => setGroqKey(e.target.value)}
+                />
+                <button disabled={!groqKey.trim()}>Save key</button>
+                {hasKey && (
+                  <button type="button" onClick={() => saveKey("")}>
+                    Remove key
+                  </button>
+                )}
+              </form>
+            )}
+          </>
         )}
       </section>
 
@@ -187,7 +262,7 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
         <p>
           A backup holds your projects, notes, decisions, folder paths, categories, resources, launch profiles,
           templates and settings. Your project files stay in their folders and aren’t included, and neither are command
-          approvals, run records or file change tracking.
+          approvals, run records, file change tracking or your Groq key.
         </p>
         <div className="flex">
           <button onClick={exportBackup}>
@@ -225,7 +300,7 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
           <p>
             Everything in UnFold now is replaced. A copy of it is kept next to UnFold’s data, so nothing is lost.
             Nothing opens now: each restored launch profile is shown for review before it first runs, and commands need
-            your approval again. File change tracking stays off until you turn it on again.
+            your approval again. File change tracking stays off, and AI stays local, until you change them again.
           </p>
         </FormDialog>
       )}

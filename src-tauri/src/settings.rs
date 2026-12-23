@@ -52,6 +52,17 @@ pub enum Layout {
     List,
 }
 
+/// Where Catch me up runs. Only the user switches it: neither ever stands in for the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Provider {
+    /// Ollama on this machine.
+    #[default]
+    Local,
+    /// Online: the chosen notes leave this machine.
+    Groq,
+}
+
 /// A missing field takes its default, so an older backup or a newer setting never breaks loading.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -65,6 +76,8 @@ pub struct Settings {
     pub ai_recap: bool,
     /// A model already downloaded into the local runtime.
     pub ai_model: String,
+    pub ai_provider: Provider,
+    pub groq_model: String,
 }
 
 impl Default for Settings {
@@ -77,20 +90,25 @@ impl Default for Settings {
             layout: Layout::default(),
             ai_recap: false,
             ai_model: "qwen3:4b".into(),
+            ai_provider: Provider::default(),
+            groq_model: "openai/gpt-oss-120b".into(),
         }
     }
 }
 
 const FORMAT: &str = "UnFold backup";
-/// Version 2 added templates. Version 1 backups restore without any.
-const VERSION: u32 = 2;
+/// Version 2 added templates, version 3 corrected project types, and version 4 facts from the user.
+/// Older backups restore without.
+const VERSION: u32 = 4;
 
 /// In the order they can be filled: each table only refers to the ones before it.
 /// Run records, change baselines and approvals stay out: they describe this machine.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 10] = [
     "categories",
     "templates",
     "projects",
+    "project_types",
+    "project_facts",
     "checkpoints",
     "resources",
     "profiles",
@@ -156,6 +174,7 @@ impl Library {
                 .into_iter()
                 .map(|(column, _)| match (table, column.as_str()) {
                     ("actions", "approved") => format!("'{column}', NULL"),
+                    ("projects", "git_snapshots") => format!("'{column}', 0"),
                     _ => format!("'{column}', {column}"),
                 })
                 .collect();
@@ -223,8 +242,8 @@ impl Library {
                 .map(|(column, default)| match (table, column.as_str()) {
                     ("actions", "approved") => "NULL".into(),
                     ("profiles", "restored") => "1".into(),
-                    // Watching files needs the user's consent on this machine, again.
-                    ("projects", "track_changes") => "0".into(),
+                    // Watching files or Git needs the user's consent on this machine, again.
+                    ("projects", "track_changes" | "git_snapshots") => "0".into(),
                     _ => format!("ifnull(value ->> '$.{column}', {default})"),
                 })
                 .collect();
@@ -249,8 +268,14 @@ impl Library {
             .fetch_optional(&mut *tx)
             .await?;
         if let Some(settings) = settings {
-            serde_json::from_str::<Settings>(&settings)
+            let mut settings: Settings = serde_json::from_str(&settings)
                 .map_err(|_| invalid("Its settings aren't valid."))?;
+            // Sending notes online needs the user's choice again, like the other consents.
+            settings.ai_provider = Provider::Local;
+            sqlx::query("UPDATE settings SET value = ?")
+                .bind(Json(settings))
+                .execute(&mut *tx)
+                .await?;
         }
         let bodies: Vec<(String, String)> = sqlx::query_as("SELECT name, body FROM templates")
             .fetch_all(&mut *tx)
@@ -398,7 +423,7 @@ mod tests {
             ),
             broken(
                 "newer.json",
-                text.replace("\"version\": 2", "\"version\": 3"),
+                text.replace("\"version\": 4", "\"version\": 5"),
             ),
             broken("status.json", text.replace("\"paused\"", "\"sleeping\"")),
             broken(

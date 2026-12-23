@@ -87,3 +87,14 @@ function ago(at: number) {
   if (minutes < 10080) return `${Math.floor(minutes / 1440)}d ago`;
   return new Date(at).toLocaleDateString();
 }
+
+export function size(bytes: number) {
+  const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
+  let n = bytes;
+  let unit = 0;
+  while (n >= 1000 && unit < units.length - 1) {
+    n /= 1000;
+    unit++;
+  }
+  return n.toLocaleString(undefined, { style: "unit", unit: units[unit], unitDisplay: "narrow", maximumFractionDigits: n < 10 ? 1 : 0 });
+}

@@ -1,9 +1,16 @@
 mod changes;
 mod error;
+mod extract;
+mod identify;
+mod inventory;
 mod launch;
 mod library;
+mod memory;
+mod overview;
 mod platform;
 mod recap;
+mod refresh;
+mod repository;
 mod search;
 mod settings;
 mod templates;
@@ -11,15 +18,22 @@ mod templates;
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use error::Result;
+use extract::{Document, Level};
+use identify::Manifest;
+use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
+use memory::{Approved, FactKind, Freshness, Memory};
+use overview::Overview;
 use recap::{GitHistory, Statement};
+use refresh::Refreshed;
 use settings::{BackupSummary, Settings};
-use std::collections::HashMap;
-use tauri::{AppHandle, Manager, State, WebviewWindow, Wry};
+use std::collections::{BTreeSet, HashMap};
+use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
 use templates::{Choice, DraftItem, Template, TemplatePreview};
 
@@ -54,12 +68,182 @@ async fn list_projects(library: State<'_, Library>) -> Result<Vec<Project>> {
 async fn catch_me_up(
     library: State<'_, Library>,
     project_id: i64,
-    checkpoint_ids: Vec<i64>,
-    commit_ids: Vec<String>,
+    selection: recap::Selection,
+    mode: Option<recap::Mode>,
+    provider: settings::Provider,
 ) -> Result<Vec<Statement>> {
     library
-        .catch_me_up(project_id, checkpoint_ids, commit_ids)
+        .briefing(project_id, selection, mode.unwrap_or_default(), provider)
         .await
+}
+
+#[tauri::command]
+async fn repository_marker(library: State<'_, Library>, project_id: i64) -> Result<bool> {
+    let root = library.active_root(project_id).await?;
+    tauri::async_runtime::spawn_blocking(move || repository::marker(Path::new(&root)))
+        .await
+        .map_err(|_| error::AppError::Git("Could not check the project folder.".into()))
+}
+
+#[tauri::command]
+async fn repository_report(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<repository::Report> {
+    let root = library.active_root(project_id).await?;
+    tauri::async_runtime::spawn_blocking(move || repository::inspect(Path::new(&root)))
+        .await
+        .map_err(|_| error::AppError::Git("Git inspection interrupted.".into()))?
+        .map_err(error::AppError::Git)
+}
+
+#[tauri::command]
+fn has_groq_key(library: State<'_, Library>) -> Result<bool> {
+    library.has_groq_key()
+}
+
+#[tauri::command]
+fn save_groq_key(library: State<'_, Library>, key: String) -> Result<()> {
+    library.save_groq_key(&key)
+}
+
+/// Names, sizes and dates in the project folder, once the user agreed. Kept only by the window.
+#[tauri::command]
+async fn list_folder(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    scope: String,
+    progress: Channel<usize>,
+) -> Result<Inventory> {
+    let mut last = Instant::now();
+    library
+        .inventory(project_id, &root, scope, move |count| {
+            if last.elapsed() > Duration::from_millis(100) {
+                last = Instant::now();
+                // A closed window has nobody left to tell.
+                let _ = progress.send(count);
+            }
+        })
+        .await
+}
+
+/// Reads the dependency names of the package files the user ticked.
+#[tauri::command]
+async fn read_manifests(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<Manifest>> {
+    library.read_manifests(project_id, &root, paths).await
+}
+
+/// Reads excerpts of the files the user ticked, for review. Kept only by the window.
+#[tauri::command]
+async fn preview_sources(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    paths: Vec<String>,
+    level: Level,
+) -> Result<Vec<Document>> {
+    library
+        .preview_sources(project_id, &root, paths, level)
+        .await
+}
+
+#[tauri::command]
+async fn project_memory(library: State<'_, Library>, project_id: i64) -> Result<Memory> {
+    library.project_memory(project_id).await
+}
+
+/// Reads the approved excerpts again, and says what they tell about the project. No model.
+#[tauri::command]
+async fn project_overview(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+) -> Result<Option<Overview>> {
+    library.project_overview(project_id, &root).await
+}
+
+#[tauri::command]
+async fn check_sources(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<Vec<(String, Freshness)>> {
+    library.check_sources(project_id).await
+}
+
+/// Keeps facts and references from the excerpts the user reviewed, and never the excerpts.
+#[tauri::command]
+async fn remember_analysis(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    level: Level,
+    files: Vec<Approved>,
+) -> Result<()> {
+    library
+        .remember_analysis(project_id, &root, level, files)
+        .await
+}
+
+/// Reads the remembered files that changed, or all of them with `verify`. New files are only named.
+#[tauri::command]
+async fn refresh_analysis(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    verify: bool,
+) -> Result<Refreshed> {
+    library.refresh_analysis(project_id, &root, verify).await
+}
+
+#[tauri::command]
+async fn forget_analysis(library: State<'_, Library>, project_id: i64) -> Result<()> {
+    library.forget_analysis(project_id).await
+}
+
+#[tauri::command]
+async fn add_fact(
+    library: State<'_, Library>,
+    project_id: i64,
+    kind: FactKind,
+    about: String,
+    text: String,
+) -> Result<()> {
+    library.add_fact(project_id, kind, &about, &text).await
+}
+
+#[tauri::command]
+async fn edit_fact(
+    library: State<'_, Library>,
+    project_id: i64,
+    fact_id: i64,
+    text: String,
+) -> Result<()> {
+    library.edit_fact(project_id, fact_id, &text).await
+}
+
+#[tauri::command]
+async fn remove_fact(library: State<'_, Library>, project_id: i64, fact_id: i64) -> Result<()> {
+    library.remove_fact(project_id, fact_id).await
+}
+
+#[tauri::command]
+async fn set_project_types(
+    library: State<'_, Library>,
+    project_id: i64,
+    types: BTreeSet<identify::Type>,
+) -> Result<()> {
+    library.set_project_types(project_id, types).await
+}
+
+#[tauri::command]
+fn stop_listing(library: State<'_, Library>) {
+    library.stop_inventory();
 }
 
 /// Reads the branch and latest commit subjects with `git`, only when the user asks.
@@ -167,7 +351,7 @@ async fn save_checkpoint(
     status: Status,
     decision: String,
     pin: Pin,
-) -> Result<()> {
+) -> Result<Option<String>> {
     library
         .save_checkpoint(project_id, &progress, &next_step, status, &decision, pin)
         .await
@@ -176,6 +360,21 @@ async fn save_checkpoint(
 #[tauri::command]
 async fn set_tracking(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
     library.set_tracking(project_id, on).await
+}
+
+#[tauri::command]
+async fn set_git_snapshots(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
+    library.set_git_snapshots(project_id, on).await
+}
+
+/// Reads only, when the user opens or refreshes the comparison.
+#[tauri::command]
+async fn since_checkpoint(
+    library: State<'_, Library>,
+    project_id: i64,
+    checkpoint_id: i64,
+) -> Result<repository::Since> {
+    library.since_checkpoint(project_id, checkpoint_id).await
 }
 
 #[tauri::command]
@@ -503,6 +702,24 @@ pub fn run() {
             create_project,
             catch_me_up,
             git_history,
+            list_folder,
+            stop_listing,
+            read_manifests,
+            preview_sources,
+            set_project_types,
+            project_memory,
+            check_sources,
+            project_overview,
+            remember_analysis,
+            refresh_analysis,
+            forget_analysis,
+            add_fact,
+            edit_fact,
+            remove_fact,
+            has_groq_key,
+            save_groq_key,
+            repository_marker,
+            repository_report,
             stop_recap,
             list_templates,
             template_draft,
@@ -514,6 +731,8 @@ pub fn run() {
             set_favorite,
             set_pins,
             set_tracking,
+            set_git_snapshots,
+            since_checkpoint,
             set_resource_tracked,
             check_changes,
             set_decision_pinned,

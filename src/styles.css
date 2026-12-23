@@ -296,7 +296,7 @@ dd code { display: block; }
 .preview { height: 133px; border-radius: 17px; }
 .choices label { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 13px; font-weight: 530; border-radius: 12px; cursor: pointer; }
 .choices label:hover { background: var(--tint); }
-label.setting { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+label.setting, form.setting { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .setting > svg { color: var(--sub); }
 .setting > span { flex: 1; min-width: 12em; }
 .setting small { display: block; }
@@ -435,3 +435,153 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .recap details { margin-top: 4px; color: var(--sub); }
 .recap summary { display: flex; gap: 4px; font-weight: 500; font-size: 0.9em; }
 .recap summary::after { margin-left: auto; font-size: 18px; }
+
+/* Local repository. */
+.repository { display:grid; gap:12px; margin-bottom:18px; padding:18px 22px; }
+.repository h2 svg, .git-facts svg { color:var(--accent); }
+.repository .line, .repository .flex, .git-facts, .git-counts { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.repository button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
+.repository > button { justify-self:start; }
+.repository .choice small { display:block; }
+.since { display:grid; gap:10px; }
+.since h3 { margin:8px 0 0; }
+.since .git-items li { display:grid; justify-content:start; gap:2px; }
+.repository h2 { flex:1 0 auto; white-space:nowrap; }
+.git-facts strong, .git-items label { display:flex; align-items:center; gap:7px; overflow-wrap:anywhere; }
+.git-facts span { color:var(--sub); overflow-wrap:anywhere; }
+.git-counts span { border-radius:12px; background:var(--fill); padding:8px 13px; font-size:14px; }
+.git-counts b { font-size:16px; padding-right:4px; }
+.git-items { max-height:276px; overflow:auto; padding:0; margin:0; list-style:none; }
+.git-items li { display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; padding:10px 4px; border-bottom:1px solid var(--line); }
+.git-items input { accent-color:var(--accent); width:17px; height:17px; flex:none; }
+.git-items code { white-space:pre-wrap; }
+
+/* What the project folder holds. */
+.inventory { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; margin:16px 0; scroll-margin:20px; }
+.inventory:focus { outline:none; }
+.inventory:focus-visible { outline:3px solid var(--focus); }
+.inventory h2 svg { color:var(--accent); }
+.inventory p { margin:0; overflow-wrap:anywhere; }
+.inventory dl { margin:0; }
+.inventory form { align-items:end; }
+.inventory form > label { flex:0 1 320px; gap:6px; }
+.inventory > button { justify-self:start; }
+.inventory button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
+.inventory [role=status]:empty { display:none; }
+.inventory .git-items { max-height:420px; }
+.inventory .git-items span { display:flex; align-items:center; gap:8px; min-width:0; overflow-wrap:anywhere; }
+.inventory .git-items svg { flex:none; width:16px; height:16px; color:var(--sub); }
+
+.inventory h3 { margin:6px 0 0; }
+.inventory form:has(.types) { display:flex; flex-wrap:wrap; align-items:center; gap:11px; }
+.types { display:flex; flex-wrap:wrap; flex:1 0 100%; gap:8px 18px; }
+.types > small { flex-basis:100%; }
+.types label { display:flex; align-items:center; gap:7px; cursor:pointer; overflow-wrap:anywhere; }
+.types input { width:17px; height:17px; flex:none; accent-color:var(--accent); }
+.identity { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.inventory .identity li small { display:flex; flex-wrap:wrap; gap:4px 14px; overflow-wrap:anywhere; }
+.identity .git-items:empty { display:none; }
+.identity details { margin:0; padding:0; min-width:0; }
+.identity .git-items { overflow-x:hidden; }
+.identity details[open] { flex-basis:100%; }
+
+/* What the user said and what the files say. */
+.memory { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.memory > button, .memory details > button { justify-self:start; }
+.memory h3:focus { outline:none; }
+.memory form { display:grid; gap:12px; max-width:560px; }
+.memory details { margin:0; padding:0; }
+.memory details[open] { display:grid; gap:10px; }
+.memory details > button { margin-top:10px; }
+.memory .git-items { overflow-x:hidden; }
+.memory .git-items li { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
+.memory .git-items small { overflow-wrap:anywhere; }
+.memory details small { display:block; }
+.memory details > small:last-of-type { margin-top:10px; }
+.facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:11px; margin:0; padding:0; list-style:none; }
+.facts li { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; padding:14px; border:1px solid var(--line); border-radius:16px; }
+.facts li > .flex { margin-top:4px; align-self:end; }
+.facts :is(p,small) { overflow-wrap:anywhere; }
+.overview { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+.overview [role=group] { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.overview :is(h3,p,dl) { margin:0; overflow-wrap:anywhere; }
+.overview > button { justify-self:start; }
+.overview dl { display:block; }
+.overview dt { margin-top:10px; }
+.overview dd { margin:0; overflow-wrap:anywhere; }
+.overview details [role=group] { margin-top:14px; }
+.facts details { margin:0; padding:0; min-width:0; }
+.facts summary { font-size:13px; font-weight:450; color:var(--sub); overflow-wrap:anywhere; }
+.facts form { display:grid; gap:10px; }
+.briefing pre { max-height:260px; overflow:auto; margin:8px 0 0; padding:12px; border-radius:12px; background:var(--fill); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.brief-hint { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 14px; border-radius:14px; background:var(--tint); }
+.brief-hint p { flex:1 1 300px; margin:0; overflow-wrap:anywhere; }
+.briefing .excerpt { display:block; max-height:140px; overflow:auto; margin-top:6px; font-size:13px; color:var(--sub); white-space:pre-wrap; }
+.facts .conflict { display:grid; gap:4px; padding:10px 12px; border-radius:12px; background:var(--fill); }
+
+/* Choosing files, then reviewing what was taken from them. */
+.excerpts { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.inventory form.excerpts { align-items:start; }
+.excerpts > button { justify-self:start; }
+.excerpts :is(h3,h4) { margin:0; }
+.excerpts h3 { margin-top:6px; }
+.excerpts h3:focus { outline:none; }
+.excerpts fieldset { min-width:0; margin:0; }
+.excerpts fieldset { border:0; padding:0; }
+.excerpts .files > .git-items { max-height:300px; overflow-x:hidden; }
+.excerpts .choices { flex-wrap:wrap; }
+.excerpts .choices legend { padding:0 0 7px; }
+.excerpts .choices label { flex:0 1 auto; }
+.excerpts .choices input { width:auto; accent-color:var(--accent); }
+.excerpts li small { overflow-wrap:anywhere; }
+.excerpts li:has(input:disabled) { color:var(--sub); }
+.excerpts details { display:block; margin:8px 0 0; padding:0; }
+.excerpts details label:has(> input:not([type=checkbox])) { max-width:320px; margin:10px 0; }
+.excerpts .file { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; padding:14px; border:1px solid var(--line); border-radius:16px; }
+.excerpts .file label { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; cursor:pointer; }
+.excerpts .file input { width:17px; height:17px; flex:none; accent-color:var(--accent); }
+.excerpts pre { margin:7px 0 0; padding:11px 13px; max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; border-radius:12px; background:var(--fill); font-size:13px; }
+.excerpts .out pre { opacity:.45; }
+
+/* Briefing belongs to the workspace, without a focus trap. */
+.hero .catch-action, .briefing {
+  border-color:color-mix(in srgb,var(--accent) 26%,var(--edge));
+  background:linear-gradient(115deg,var(--tint),transparent 68%),var(--panel);
+}
+.hero .catch-action, .briefing h2 svg, .brief-step svg, .briefing .recap li>small {color:var(--accent)}
+.hero .catch-action.returning {box-shadow:0 0 0 3px #9081ff30,0 3px 16px #6461f626}
+.catch-action span {font-size:12px;border-left:1px solid var(--edge);padding-left:8px}
+.briefing {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin:16px 0;scroll-margin:20px}
+.briefing:focus {outline:none}
+.briefing:focus-visible {outline:3px solid var(--focus)}
+.brief-options,.brief-options [role=group],.brief-step,.brief-controls small {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.brief-options [role=group] {background:var(--fill);border-radius:13px;padding:4px;gap:2px}
+.brief-options button {box-shadow:none;background:none;border:0;padding:7px 12px}
+.brief-options [aria-pressed=true] {background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
+.brief-step {overflow-wrap:anywhere}
+.brief-controls small {gap:5px}
+.brief-controls small:nth-child(2) {margin-right:auto}
+.briefing [role=status]:empty {display:none}
+.brief-sources {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:20px;border-top:1px solid var(--line);padding-top:15px}
+.brief-sources fieldset {min-width:0;align-content:start;max-height:370px;overflow:auto}
+.brief-sources label {align-items:flex-start;cursor:pointer}
+.brief-sources label:has(:checked) {background:var(--tint)}
+.briefing .recap {background:var(--panel);padding:18px;gap:14px;border-style:solid}
+.briefing .recap ul {padding:0;list-style:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px}
+.briefing .recap li {display:grid;align-content:start;gap:5px;min-width:0;overflow-wrap:anywhere}
+.briefing .recap li>small {font-weight:610}
+.briefing dl {white-space:pre-wrap;overflow-wrap:anywhere}
+.overview-row {margin-bottom:17px}
+.overview-row>.repository {margin-bottom:0;align-content:start}
+.overview-row>section:only-child,.history-panel {grid-column:1/-1}
+.overview-row .repository p {margin:0;font-size:15px}
+.overview-row .repository h2 {margin:0}
+.writing {background:linear-gradient(95deg,var(--tint),transparent,var(--tint));background-size:200%;padding:12px;border-radius:12px}
+@media(prefers-reduced-motion:no-preference){
+ .briefing,.brief-sources,.briefing .recap li {animation:revealBrief .26s var(--ease) backwards}
+ .briefing .recap li:nth-child(n+2){animation-delay:60ms}
+ .briefing .recap li:nth-child(n+3){animation-delay:120ms}
+ .writing {animation:writing 1.8s linear infinite}
+}
+@keyframes writing {to{background-position:200% 0}}
+@keyframes revealBrief {from{opacity:0;transform:translateY(-6px)}}

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 // These types mirror the Rust structs in src-tauri/src/library.rs, launch.rs and error.rs.
 
@@ -6,6 +6,9 @@ export const statuses = ["active", "paused", "blocked", "completed"] as const;
 export type Status = (typeof statuses)[number];
 
 export type Category = { id: number; name: string; color: string };
+
+export const projectTypes = ["software", "data", "writing", "research", "coursework", "design", "other"] as const;
+export type ProjectType = (typeof projectTypes)[number];
 
 export type Project = {
   id: number;
@@ -20,6 +23,10 @@ export type Project = {
   archived: boolean;
   /** The user agreed to compare chosen files at each checkpoint. */
   trackChanges: boolean;
+  /** The user agreed to read the Git state at each checkpoint. */
+  gitSnapshots: boolean;
+  /** What the user says it is. Empty without a correction. */
+  types: ProjectType[];
   lastActivityAt: number;
   /** Place in the Pinned strip, 1 to 3. */
   pin: number | null;
@@ -35,6 +42,8 @@ export type Checkpoint = {
   /** What was chosen and why. Empty when none was saved. */
   decision: string;
   decisionPinned: boolean;
+  /** The Git state saved with it. `problem` says why it couldn't be read; `head` is empty before the first commit. */
+  git: { problem: string | null; branch: string | null; head: string | null; total: number | null; moved: boolean } | null;
 };
 
 export type ProjectForm = {
@@ -97,6 +106,9 @@ export type LastRun = {
 
 export type Lighting = "theme" | "localTime" | "morning" | "day" | "evening" | "night";
 
+/** Where Catch me up runs: Ollama on this computer, or Groq online. */
+export type Provider = "local" | "groq";
+
 export type Settings = {
   theme: "light" | "dark" | "system";
   lighting: Lighting;
@@ -106,11 +118,135 @@ export type Settings = {
   /** Catch me up, off until turned on. */
   aiRecap: boolean;
   aiModel: string;
+  aiProvider: Provider;
+  groqModel: string;
 };
 
 /** One generated sentence and the checkpoints it cites. */
-export type Statement = { text: string; sources: number[]; commits?: string[] };
+export type RecapMode = "quick" | "detailed" | "overview";
+export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion" | "purpose" | "structure" | "startup" | "questions"; text: string; sources: number[]; commits?: string[]; /** `F1` is the first excerpt sent. */ files?: string[]; facts?: number[] };
+/** What goes to the model. Rust reads the text itself, and refuses what changed since it was shown. */
+export type Selection = {
+  /** Progress and next step. */
+  checkpointIds: number[];
+  /** The checkpoints whose decision goes. */
+  decisionIds: number[];
+  commitIds: string[];
+  facts: { id: number; updatedAt: number }[];
+  files: { path: string; place: string }[];
+  revision: number | null;
+};
 export type Commit = { id: string; date: string; subject: string };
+export type RepositoryReport = {
+  branch: string | null;
+  commits: { id: string; timestamp: number; subject: string }[];
+  changes: { path: string; staged: boolean; unstaged: boolean; conflict: boolean; untracked: boolean; unreadable: boolean }[];
+  total: number;
+  staged: number;
+  unstaged: number;
+  conflicts: number;
+  untracked: number;
+  unreadable: number;
+};
+/** The repository now, against a checkpoint's Git state. `ahead` and `behind` count commits on each side. */
+export type Since = {
+  relation: { kind: "same" | "ahead" | "behind" | "diverged" } | { kind: "unavailable"; reason: string };
+  ahead: number;
+  behind: number;
+  savedBranch: string | null;
+  savedHead: string | null;
+  branch: string | null;
+  head: string | null;
+  files: {
+    path: string;
+    oldPath: string | null;
+    status: string;
+    /** Added and removed. Empty when they can't be counted. */
+    lines: [number, number] | null;
+    dirtyAtCheckpoint: boolean;
+  }[];
+  fileTotal: number;
+  added: number;
+  removed: number;
+  uncounted: number;
+  /** `already`: same path and status at the checkpoint. */
+  changes: (RepositoryReport["changes"][number] & { already: boolean })[];
+  total: number;
+  unreadable: number;
+  savedTruncated: boolean;
+};
+/** One thing in the project folder, included or skipped, and why. */
+export type FolderEntry = {
+  path: string;
+  kind: "file" | "folder" | "link";
+  size: number | null;
+  modified: number;
+  included: boolean;
+  reason: string;
+};
+/** `partial` says why this isn't the whole folder. */
+export type Inventory = { entries: FolderEntry[]; partial: string[]; identity: Identity; sources: Source[] };
+/** How much the user agrees to read. Each level includes the ones before. */
+export type Level = "quick" | "standard" | "deep";
+/** `level` suggests the file from that level on. `needs` is the first level that allows its size. */
+export type Source = { path: string; size: number; level: Level | null; needs: Level; why: string; readable: boolean };
+/** Likely secrets are already hidden. `place` says where in the file, as in `lines 3–18`. */
+export type SourceDocument = {
+  path: string;
+  fingerprint: string;
+  /** What the excerpt at `place` says about the project. */
+  claims: Claim[];
+  excerpts: { place: string; text: string; cut: boolean }[];
+  omitted: number;
+  hidden: number;
+  problem: string | null;
+};
+/** Suggested from included names only. `manifests` can be read for dependencies, if the user agrees. */
+export type Identity = {
+  types: { type: ProjectType; likely: boolean; reason: string; evidence: string[]; total: number }[];
+  components: { path: string; tools: { name: string; evidence: string }[] }[];
+  manifests: string[];
+};
+export type Manifest = { path: string; tools: string[]; dependencies: string[]; problem: string | null };
+export type FactKind = "purpose" | "component" | "constraint";
+/** `about` is a component's folder. Empty is the project folder. */
+export type Claim = { kind: FactKind; about: string; text: string; place: string };
+export type Fact = { id: number; kind: FactKind; about: string; text: string; updatedAt: number };
+export type Freshness = "current" | "changed" | "deleted" | "excluded" | "unreachable";
+export type RefreshOutcome = "updated" | "unchanged" | "review" | "deleted" | "excluded" | "failed";
+/** `added` files are only named. `partial` means some may be missing from it. */
+export type Refreshed = { files: [string, RefreshOutcome][]; added: string[]; partial: boolean };
+/** What the user said, and what the files they approved say. Neither replaces the other. */
+export type Memory = {
+  facts: Fact[];
+  analysis: {
+    level: Level;
+    observedAt: number;
+    outdated: boolean;
+    sources: { path: string; places: string[]; readAt: number }[];
+    claims: (Claim & { id: number; path: string })[];
+  } | null;
+};
+/** A quote from an approved file, and where it is. */
+export type Point = { text: string; path: string; place: string };
+/** What the approved files say, by fixed rules. Built again each time, and never stored. */
+export type Overview = {
+  /** Which review of the files this quotes. */
+  revision: number;
+  types: Identity["types"];
+  /** Folders directly in the project, with their file counts. The empty name is the project folder. */
+  map: [string, number][];
+  entries: string[];
+  recent: [string, number][];
+  partial: boolean;
+  openings: Point[];
+  headings: Point[];
+  startup: Point[];
+  questions: Point[];
+  gaps: { missing: string; suggest: string[] }[];
+  skipped: { path: string; why: string }[];
+  excerpts: Point[];
+};
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -121,6 +257,8 @@ export const defaultSettings: Settings = {
   layout: "grid",
   aiRecap: false,
   aiModel: "qwen3:4b",
+  aiProvider: "local",
+  groqModel: "openai/gpt-oss-120b",
 };
 
 export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
@@ -169,6 +307,8 @@ export function toAppError(error: unknown): AppError {
 }
 
 export const api = {
+  repositoryMarker: (projectId: number) => invoke<boolean>("repository_marker", { projectId }),
+  repositoryReport: (projectId: number) => invoke<RepositoryReport>("repository_report", { projectId }),
   listCategories: () => invoke<Category[]>("list_categories"),
   /** Reads names, next steps, notes, resources and profiles saved in UnFold. Changes nothing. */
   search: (text: string, archived: boolean) => invoke<Hit[]>("search", { text, archived }),
@@ -187,8 +327,9 @@ export const api = {
     invoke<void>("set_decision_pinned", { checkpointId, pinned }),
   removeProject: (projectId: number) => invoke<void>("remove_project", { projectId }),
   listCheckpoints: (projectId: number) => invoke<Checkpoint[]>("list_checkpoints", { projectId }),
+  /** Gives back why the Git state couldn't be saved with it, if there was a problem. */
   saveCheckpoint: (projectId: number, draft: Draft) =>
-    invoke<void>("save_checkpoint", { projectId, ...draft }),
+    invoke<string | null>("save_checkpoint", { projectId, ...draft }),
   openFolder: (projectId: number) => invoke<void>("open_folder", { projectId }),
   openTerminal: (projectId: number) => invoke<void>("open_terminal", { projectId }),
   /**
@@ -207,6 +348,10 @@ export const api = {
     invoke<void>("approve_command", { projectId, actionId, seen }),
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
   setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
+  /** Turning it off forgets the project's saved Git states. */
+  setGitSnapshots: (projectId: number, on: boolean) => invoke<void>("set_git_snapshots", { projectId, on }),
+  /** Reads the repository only. Never moves the baseline. */
+  sinceCheckpoint: (projectId: number, checkpointId: number) => invoke<Since>("since_checkpoint", { projectId, checkpointId }),
   setResourceTracked: (projectId: number, resourceId: number, tracked: boolean) =>
     invoke<void>("set_resource_tracked", { projectId, resourceId, tracked }),
   /** Reads the size and date of the tracked files only. Never moves the baseline. */
@@ -240,11 +385,50 @@ export const api = {
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
   /** Reads only and keeps nothing. */
-  catchMeUp: (projectId: number, checkpointIds: number[], commitIds: string[] = []) =>
-    invoke<Statement[]>("catch_me_up", { projectId, checkpointIds, commitIds }),
+  catchMeUp: (projectId: number, selection: Selection, mode: RecapMode, provider: Provider) =>
+    invoke<Statement[]>("catch_me_up", { projectId, selection, mode, provider }),
+  /** The key itself never comes back. An empty key deletes the saved one. */
+  hasGroqKey: () => invoke<boolean>("has_groq_key"),
+  saveGroqKey: (key: string) => invoke<void>("save_groq_key", { key }),
   /** Runs `git log` in the project folder, only when the user asks. */
   gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
   stopRecap: () => invoke<void>("stop_recap"),
+  /** Only after the user agreed to list `root`. `scope` is one folder inside it, or empty. */
+  listFolder: (projectId: number, root: string, scope: string, onCount: (count: number) => void) => {
+    const progress = new Channel<number>();
+    progress.onmessage = onCount;
+    return invoke<Inventory>("list_folder", { projectId, root, scope, progress });
+  },
+  stopListing: () => invoke<void>("stop_listing"),
+  /** Only the files the user ticked. */
+  readManifests: (projectId: number, root: string, paths: string[]) =>
+    invoke<Manifest[]>("read_manifests", { projectId, root, paths }),
+  /** Excerpts of only the files the user ticked. `stopListing` stops it. */
+  previewSources: (projectId: number, root: string, paths: string[], level: Level) =>
+    invoke<SourceDocument[]>("preview_sources", { projectId, root, paths, level }),
+  projectMemory: (projectId: number) => invoke<Memory>("project_memory", { projectId }),
+  /** Opens the approved files again. Null until there are some. */
+  projectOverview: (projectId: number, root: string) => invoke<Overview | null>("project_overview", { projectId, root }),
+  /** Compares sizes and dates of the remembered files. */
+  checkSources: (projectId: number) => invoke<[string, Freshness][]>("check_sources", { projectId }),
+  /** Replaces what was remembered with these reviewed excerpts. */
+  rememberAnalysis: (
+    projectId: number,
+    root: string,
+    level: Level,
+    files: { path: string; fingerprint: string; places: string[] }[],
+  ) => invoke<void>("remember_analysis", { projectId, root, level, files }),
+  /** Reads only the remembered files that changed, or all of them with `verify`. */
+  refreshAnalysis: (projectId: number, root: string, verify: boolean) =>
+    invoke<Refreshed>("refresh_analysis", { projectId, root, verify }),
+  forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
+  addFact: (projectId: number, kind: FactKind, about: string, text: string) =>
+    invoke<void>("add_fact", { projectId, kind, about, text }),
+  editFact: (projectId: number, factId: number, text: string) =>
+    invoke<void>("edit_fact", { projectId, factId, text }),
+  removeFact: (projectId: number, factId: number) => invoke<void>("remove_fact", { projectId, factId }),
+  /** An empty list removes the correction. */
+  setProjectTypes: (projectId: number, types: ProjectType[]) => invoke<void>("set_project_types", { projectId, types }),
   listTemplates: () => invoke<Template[]>("list_templates"),
   templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
   saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>

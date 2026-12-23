@@ -736,7 +736,7 @@ mod tests {
         let file = dir.path().join("backup.json");
         library.export_backup(&file).await.unwrap();
         let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("\"version\": 2") && text.contains("\"templates\""));
+        assert!(text.contains("\"version\": 4") && text.contains("\"templates\""));
         assert!(!text.contains("last_runs") && !text.contains("baselines"));
 
         // A V2 backup round-trips, and watching files needs consent again.
