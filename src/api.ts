@@ -182,6 +182,9 @@ export type Source = { path: string; size: number; level: Level | null; needs: L
 /** Likely secrets are already hidden. `place` says where in the file, as in `lines 3–18`. */
 export type SourceDocument = {
   path: string;
+  fingerprint: string;
+  /** What the excerpt at `place` says about the project. */
+  claims: Claim[];
   excerpts: { place: string; text: string; cut: boolean }[];
   omitted: number;
   hidden: number;
@@ -194,6 +197,25 @@ export type Identity = {
   manifests: string[];
 };
 export type Manifest = { path: string; tools: string[]; dependencies: string[]; problem: string | null };
+export type FactKind = "purpose" | "component" | "constraint";
+/** `about` is a component's folder. Empty is the project folder. */
+export type Claim = { kind: FactKind; about: string; text: string; place: string };
+export type Fact = { id: number; kind: FactKind; about: string; text: string; updatedAt: number };
+export type Freshness = "current" | "changed" | "deleted" | "excluded" | "unreachable";
+export type RefreshOutcome = "updated" | "unchanged" | "review" | "deleted" | "excluded" | "failed";
+/** `added` files are only named. `partial` means some may be missing from it. */
+export type Refreshed = { files: [string, RefreshOutcome][]; added: string[]; partial: boolean };
+/** What the user said, and what the files they approved say. Neither replaces the other. */
+export type Memory = {
+  facts: Fact[];
+  analysis: {
+    level: Level;
+    observedAt: number;
+    outdated: boolean;
+    sources: { path: string; places: string[]; readAt: number }[];
+    claims: (Claim & { id: number; path: string })[];
+  } | null;
+};
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -353,6 +375,25 @@ export const api = {
   /** Excerpts of only the files the user ticked. `stopListing` stops it. */
   previewSources: (projectId: number, root: string, paths: string[], level: Level) =>
     invoke<SourceDocument[]>("preview_sources", { projectId, root, paths, level }),
+  projectMemory: (projectId: number) => invoke<Memory>("project_memory", { projectId }),
+  /** Compares sizes and dates of the remembered files. */
+  checkSources: (projectId: number) => invoke<[string, Freshness][]>("check_sources", { projectId }),
+  /** Replaces what was remembered with these reviewed excerpts. */
+  rememberAnalysis: (
+    projectId: number,
+    root: string,
+    level: Level,
+    files: { path: string; fingerprint: string; places: string[] }[],
+  ) => invoke<void>("remember_analysis", { projectId, root, level, files }),
+  /** Reads only the remembered files that changed, or all of them with `verify`. */
+  refreshAnalysis: (projectId: number, root: string, verify: boolean) =>
+    invoke<Refreshed>("refresh_analysis", { projectId, root, verify }),
+  forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
+  addFact: (projectId: number, kind: FactKind, about: string, text: string) =>
+    invoke<void>("add_fact", { projectId, kind, about, text }),
+  editFact: (projectId: number, factId: number, text: string) =>
+    invoke<void>("edit_fact", { projectId, factId, text }),
+  removeFact: (projectId: number, factId: number) => invoke<void>("remove_fact", { projectId, factId }),
   /** An empty list removes the correction. */
   setProjectTypes: (projectId: number, types: ProjectType[]) => invoke<void>("set_project_types", { projectId, types }),
   listTemplates: () => invoke<Template[]>("list_templates"),

@@ -1,6 +1,7 @@
 import { File, Folder, FolderSearch, Link2, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Excerpts } from "./Excerpts";
+import { ProjectMemory } from "./ProjectMemory";
 import { Correction, ProjectIdentity } from "./ProjectType";
 import { type Inventory, type ProjectType, api, toAppError } from "./api";
 import { Field, Time, size } from "./ui";
@@ -28,6 +29,7 @@ export function FolderInventory({ projectId, root, types, onTypes, onClose }: Pr
   const [inventory, setInventory] = useState<Inventory | null>(null);
   /** Starts the suggestions afresh with each list. */
   const [lists, setLists] = useState(0);
+  const [remembered, setRemembered] = useState(0);
   const [problem, setProblem] = useState("");
   const [included, setIncluded] = useState(true);
   const [shown, setShown] = useState(PAGE);
@@ -98,11 +100,12 @@ export function FolderInventory({ projectId, root, types, onTypes, onClose }: Pr
       </div>
 
       <Correction types={types} onSave={onTypes} />
+      <ProjectMemory projectId={projectId} root={root} revision={remembered} />
 
       {!inventory && (
         <>
           <p>
-            UnFold can list what is in <code>{root}</code>. Nothing has been read yet.
+            UnFold can list what is in <code>{root}</code>. It starts only when you say so.
           </p>
           <dl>
             <dt>Reads</dt>
@@ -174,7 +177,7 @@ export function FolderInventory({ projectId, root, types, onTypes, onClose }: Pr
             corrected={types.length > 0}
           />
           {inventory.sources.length > 0 && (
-            <Excerpts key={`read-${lists}`} projectId={projectId} root={root} sources={inventory.sources} />
+            <Excerpts key={`read-${lists}`} projectId={projectId} root={root} sources={inventory.sources} onRemembered={() => setRemembered((n) => n + 1)} />
           )}
           <div className="flex" role="group" aria-label="Entries shown">
             {[true, false].map((value) => (

@@ -1,14 +1,15 @@
 //! Excerpts of the files the user chose, each with its place in the file, for them to review.
-//! Nothing here runs, follows a link or leaves this computer, and nothing is stored.
+//! Nothing here runs, follows a link or leaves this computer. Storing is `memory`'s part.
 //! Likely secrets are hidden first, before any text is cut or shown.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{Cursor, Read},
     panic::catch_unwind,
     sync::LazyLock,
 };
 
+use git2::{ObjectType, Oid};
 use quick_xml::{Reader, events::Event};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -16,13 +17,16 @@ use zip::ZipArchive;
 
 use crate::{
     error::{AppError, Result},
-    identify::{declared, is_manifest},
+    identify::{declared, is_manifest, known},
     inventory::{Entry, Kind},
     library::Library,
+    memory::{Claim, claims},
     repository,
 };
 
-const MAX_FILES: usize = 50;
+/// Raise this when the same file can give other excerpts or facts than before.
+pub(crate) const EXTRACTOR: i64 = 1;
+pub(crate) const MAX_FILES: usize = 50;
 /// Of one excerpt, in characters.
 const MAX_EXCERPT: usize = 1200;
 const MAX_TODOS: usize = 10;
@@ -36,8 +40,11 @@ type Problem = &'static str;
 type Outcome<T> = std::result::Result<T, Problem>;
 
 /// How much the user agreed to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, sqlx::Type,
+)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub enum Level {
     Quick,
     Standard,
@@ -47,7 +54,7 @@ pub enum Level {
 
 impl Level {
     /// The largest file.
-    fn bytes(self) -> u64 {
+    pub(crate) fn bytes(self) -> u64 {
         match self {
             Self::Quick => 1_000_000,
             Self::Standard => 10_000_000,
@@ -97,7 +104,11 @@ pub struct Excerpt {
 #[derive(Debug, Default, Serialize)]
 pub struct Document {
     pub path: String,
+    /// Of the whole file, to tell later if it is still the version shown here.
+    pub fingerprint: String,
     pub excerpts: Vec<Excerpt>,
+    /// What the excerpts say about the project.
+    pub claims: Vec<Claim>,
     /// Parts left out because of the limits.
     pub omitted: usize,
     /// Likely secrets hidden in the whole file.
@@ -496,16 +507,22 @@ fn manifest(path: &str, text: &str) -> Outcome<Vec<Excerpt>> {
     ] {
         for field in ["name", "description"] {
             if let Some(text) = owner[field].as_str() {
-                lines.push(format!("{field}: {}", shorten(text)));
+                let text = Vec::from_iter(text.split_whitespace()).join(" ");
+                lines.push(format!("{field}: {}", shorten(&text)));
             }
         }
+    }
+    let names = Vec::from_iter(declared(path, text).ok_or(INVALID)?);
+    // Before the full list, which can be cut.
+    let uses: BTreeSet<_> = names.iter().filter_map(|name| known(name)).collect();
+    if !uses.is_empty() {
+        lines.push(format!("uses: {}", Vec::from_iter(uses).join(", ")));
     }
     for (name, script) in value["scripts"].as_object().into_iter().flatten() {
         if let Some(script) = script.as_str() {
             lines.push(format!("script {name}: {}", shorten(script)));
         }
     }
-    let names = Vec::from_iter(declared(path, text).ok_or(INVALID)?);
     if !names.is_empty() {
         lines.push(format!("declares: {}", names.join(", ")));
     }
@@ -926,7 +943,7 @@ fn read(path: &str, bytes: &[u8], most: usize) -> Outcome<Found> {
 }
 
 /// Reads one chosen file into a document. `left` is the room in the whole preview.
-fn document(
+pub(crate) fn document(
     root: &std::path::Path,
     path: String,
     bytes: Outcome<Vec<u8>>,
@@ -934,7 +951,10 @@ fn document(
     left: &mut usize,
 ) -> Document {
     let most = level.excerpts_per_file();
+    let mut fingerprint = String::new();
     let found = bytes.and_then(|bytes| {
+        let id = Oid::hash_object(ObjectType::Blob, &bytes).map_err(|_| "It can’t be checked")?;
+        fingerprint = id.to_string();
         // A parser that panics on a hostile file only loses that file.
         let read = catch_unwind(|| read(&path, &bytes, most));
         let mut found = read.unwrap_or(Err("It’s damaged"))?;
@@ -989,7 +1009,9 @@ fn document(
         kept.push(part);
     }
     Document {
+        claims: claims(&path, &kept),
         path,
+        fingerprint,
         omitted: total - kept.len() + unread,
         problem: kept.is_empty().then_some("The preview is full"),
         excerpts: kept,
@@ -1150,7 +1172,10 @@ mod tests {
         assert_eq!(excerpts("a.csv", rows.as_bytes())[0].0, "lines 1–6 of 21");
         let package = r#"{"name":"app","private":"no","scripts":{"dev":"vite"},"dependencies":{"react":"19"}}"#;
         let package = &excerpts("package.json", package.as_bytes())[0].1;
-        assert_eq!(package, "name: app\nscript dev: vite\ndeclares: react");
+        assert_eq!(
+            package,
+            "name: app\nuses: React\nscript dev: vite\ndeclares: react"
+        );
         let cells = r##"{"cells":[{"cell_type":"markdown","source":["# Plan\n","Load"]},{"cell_type":"code","source":"df","outputs":[{"text":"row data"}]}]}"##;
         assert_eq!(
             excerpts("a.ipynb", cells.as_bytes()),

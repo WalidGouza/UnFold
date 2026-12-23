@@ -33,6 +33,8 @@ const MAX_LEVELS: usize = 20;
 /// For ignore rules and package files, which are far smaller.
 pub(crate) const MAX_BYTES: u64 = 1_000_000;
 
+const NOT_THERE: &str =
+    "That folder isn’t in the project. Write it from the project folder, like docs/drafts.";
 const READ_WAIT: Duration = Duration::from_secs(60);
 
 /// In one folder, a later file wins over an earlier one.
@@ -133,14 +135,56 @@ fn read_bytes(file: File, most: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// One file, if a list of the folder would include it right now.
-fn read_one(root: &Path, path: &str, most: u64) -> std::result::Result<Vec<u8>, &'static str> {
-    const LEFT_OUT: &str = "It’s no longer in the list";
-    let listed = scan(root, path, MAX_LEVELS, &AtomicBool::new(false), |_| {});
-    let listed = listed.map_err(|_| LEFT_OUT)?;
-    let entry = listed.entries.last().ok_or(LEFT_OUT)?;
-    if entry.path != path || !entry.included || entry.kind != Kind::File {
-        return Err(LEFT_OUT);
+/// Where one file stands now.
+pub(crate) enum Look {
+    /// A list of the folder would include it.
+    Here(Entry),
+    /// A rule skips it, or a folder above it.
+    Excluded,
+    /// Its folder was listed, and there is no such file.
+    Deleted,
+    /// Can't tell: a folder on the way couldn't be read, or it is a link or an online-only file.
+    Unreachable,
+}
+
+pub(crate) fn look(root: &Path, path: &str) -> Look {
+    let found = match scan(root, path, MAX_LEVELS, &AtomicBool::new(false), |_| {}) {
+        Ok(found) => found,
+        Err(AppError::Invalid(NOT_THERE)) => return Look::Deleted,
+        Err(_) => return Look::Unreachable,
+    };
+    // Everything on the way is listed first, so a skipped entry is where the way ends.
+    if let Some(end) = found.entries.iter().find(|entry| !entry.included) {
+        return match end.kind {
+            Kind::Link => Look::Unreachable,
+            _ if !found.partial.is_empty() => Look::Unreachable,
+            _ => Look::Excluded,
+        };
+    }
+    let mut entries = found.entries.into_iter();
+    match entries.find(|entry| entry.path == path && entry.kind == Kind::File) {
+        Some(entry) => Look::Here(entry),
+        None => Look::Deleted,
+    }
+}
+
+/// The files that could be read, and whether the folder holds more than one list can.
+pub(crate) fn file_names(root: &Path, stop: &AtomicBool) -> Result<(Vec<String>, bool)> {
+    let found = scan(root, "", MAX_ENTRIES, stop, |_| {})?;
+    let readable = found.sources.into_iter().filter(|source| source.readable);
+    Ok((
+        readable.map(|source| source.path).collect(),
+        !found.partial.is_empty(),
+    ))
+}
+
+pub(crate) fn read_one(
+    root: &Path,
+    path: &str,
+    most: u64,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    if !matches!(look(root, path), Look::Here(_)) {
+        return Err("It’s no longer in the list");
     }
     let read = handle::root(root).and_then(|real| {
         let real = real.ok_or(io::ErrorKind::NotFound)?;
@@ -307,9 +351,7 @@ fn scan(
             });
         }
         if next.is_some() && !on_the_way {
-            return Err(AppError::Invalid(
-                "That folder isn’t in the project. Write it from the project folder, like docs/drafts.",
-            ));
+            return Err(AppError::Invalid(NOT_THERE));
         }
         progress(entries.len());
     }
@@ -376,24 +418,35 @@ impl Library {
         + Send
         + 'static,
     ) -> Result<Vec<T>> {
-        let root = PathBuf::from(self.shown_root(project_id, shown).await?);
-        let stop = self.begin();
-        let reading = tokio::task::spawn_blocking(move || {
+        self.reading(project_id, shown, move |root, stop| {
             let read = |path: String| {
                 if stop.load(Ordering::Relaxed) {
                     return Err(AppError::Cancelled);
                 }
-                let bytes = read_one(&root, &path, most);
-                Ok(each(&root, path, bytes))
+                let bytes = read_one(root, &path, most);
+                Ok(each(root, path, bytes))
             };
             paths.into_iter().map(read).collect()
-        });
+        })
+        .await
+    }
+
+    /// Runs `job` on the project folder, away from the window. It stops the job before it.
+    pub(crate) async fn reading<T: Send + 'static>(
+        &self,
+        project_id: i64,
+        shown: &str,
+        job: impl FnOnce(&Path, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let root = PathBuf::from(self.shown_root(project_id, shown).await?);
+        let stop = self.begin();
+        let reading = tokio::task::spawn_blocking(move || job(&root, &stop));
         // A thread can't be killed, so a stuck one is left behind and its answer dropped.
         tokio::time::timeout(READ_WAIT, reading)
             .await
             .map_err(|_| {
                 self.stop_inventory();
-                AppError::Invalid("Reading took too long. Choose fewer files.")
+                AppError::Invalid("Reading took too long. Try again, or choose fewer files.")
             })?
             .map_err(|_| AppError::Invalid("The reading stopped unexpectedly. Try again."))?
     }

@@ -420,7 +420,7 @@ pub(crate) fn declared(path: &str, text: &str) -> Option<BTreeSet<String>> {
 }
 
 /// Well-known dependencies worth naming.
-fn known(name: &str) -> Option<&'static str> {
+pub(crate) fn known(name: &str) -> Option<&'static str> {
     Some(match name.to_lowercase().as_str() {
         "react" => "React",
         "next" => "Next.js",

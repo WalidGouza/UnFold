@@ -5,8 +5,10 @@ mod identify;
 mod inventory;
 mod launch;
 mod library;
+mod memory;
 mod platform;
 mod recap;
+mod refresh;
 mod repository;
 mod search;
 mod settings;
@@ -24,7 +26,9 @@ use identify::Manifest;
 use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
+use memory::{Approved, FactKind, Freshness, Memory};
 use recap::{GitHistory, Statement};
+use refresh::Refreshed;
 use settings::{BackupSummary, Settings};
 use std::collections::{BTreeSet, HashMap};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
@@ -152,6 +156,75 @@ async fn preview_sources(
     library
         .preview_sources(project_id, &root, paths, level)
         .await
+}
+
+#[tauri::command]
+async fn project_memory(library: State<'_, Library>, project_id: i64) -> Result<Memory> {
+    library.project_memory(project_id).await
+}
+
+#[tauri::command]
+async fn check_sources(
+    library: State<'_, Library>,
+    project_id: i64,
+) -> Result<Vec<(String, Freshness)>> {
+    library.check_sources(project_id).await
+}
+
+/// Keeps facts and references from the excerpts the user reviewed, and never the excerpts.
+#[tauri::command]
+async fn remember_analysis(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    level: Level,
+    files: Vec<Approved>,
+) -> Result<()> {
+    library
+        .remember_analysis(project_id, &root, level, files)
+        .await
+}
+
+/// Reads the remembered files that changed, or all of them with `verify`. New files are only named.
+#[tauri::command]
+async fn refresh_analysis(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    verify: bool,
+) -> Result<Refreshed> {
+    library.refresh_analysis(project_id, &root, verify).await
+}
+
+#[tauri::command]
+async fn forget_analysis(library: State<'_, Library>, project_id: i64) -> Result<()> {
+    library.forget_analysis(project_id).await
+}
+
+#[tauri::command]
+async fn add_fact(
+    library: State<'_, Library>,
+    project_id: i64,
+    kind: FactKind,
+    about: String,
+    text: String,
+) -> Result<()> {
+    library.add_fact(project_id, kind, &about, &text).await
+}
+
+#[tauri::command]
+async fn edit_fact(
+    library: State<'_, Library>,
+    project_id: i64,
+    fact_id: i64,
+    text: String,
+) -> Result<()> {
+    library.edit_fact(project_id, fact_id, &text).await
+}
+
+#[tauri::command]
+async fn remove_fact(library: State<'_, Library>, project_id: i64, fact_id: i64) -> Result<()> {
+    library.remove_fact(project_id, fact_id).await
 }
 
 #[tauri::command]
@@ -629,6 +702,14 @@ pub fn run() {
             read_manifests,
             preview_sources,
             set_project_types,
+            project_memory,
+            check_sources,
+            remember_analysis,
+            refresh_analysis,
+            forget_analysis,
+            add_fact,
+            edit_fact,
+            remove_fact,
             has_groq_key,
             save_groq_key,
             repository_marker,

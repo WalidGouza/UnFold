@@ -485,6 +485,25 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .identity .git-items { overflow-x:hidden; }
 .identity details[open] { flex-basis:100%; }
 
+/* What the user said and what the files say. */
+.memory { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.memory > button, .memory details > button { justify-self:start; }
+.memory h3:focus { outline:none; }
+.memory form { display:grid; gap:12px; max-width:560px; }
+.memory details { margin:0; padding:0; }
+.memory details[open] { display:grid; gap:10px; }
+.memory details > button { margin-top:10px; }
+.memory .git-items { overflow-x:hidden; }
+.memory .git-items li { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
+.memory .git-items small { overflow-wrap:anywhere; }
+.memory details small { display:block; }
+.memory details > small:last-of-type { margin-top:10px; }
+.facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:11px; margin:0; padding:0; list-style:none; }
+.facts li { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; padding:14px; border:1px solid var(--line); border-radius:16px; }
+.facts li > .flex { margin-top:4px; align-self:end; }
+.facts :is(p,small) { overflow-wrap:anywhere; }
+.facts .conflict { display:grid; gap:4px; padding:10px 12px; border-radius:12px; background:var(--fill); }
+
 /* Choosing files, then reviewing what was taken from them. */
 .excerpts { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .inventory form.excerpts { align-items:start; }

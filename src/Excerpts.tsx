@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Level, type Source, type SourceDocument, api, toAppError } from "./api";
+import { factLabel } from "./ProjectMemory";
 import { Field, size } from "./ui";
 
 const levels: { id: Level; name: string; reads: string; most: string }[] = [
@@ -21,13 +22,13 @@ const rank = (level: Level) => levels.findIndex(({ id }) => id === level);
 const MOST_FILES = 50;
 const SHOWN = 100;
 
-type Props = { projectId: number; root: string; sources: Source[] };
+type Props = { projectId: number; root: string; sources: Source[]; onRemembered: () => void };
 
 /**
- * The user ticks files, then reviews exactly what was taken from them. Both live here only.
+ * The user ticks files, then reviews exactly what was taken from them. The excerpts live here only.
  * Mounted per list.
  */
-export function Excerpts({ projectId, root, sources }: Props) {
+export function Excerpts({ projectId, root, sources, onRemembered }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [level, setLevel] = useState<Level>("standard");
   /** Only what the user ticked or unticked. The level decides the rest. */
@@ -38,6 +39,7 @@ export function Excerpts({ projectId, root, sources }: Props) {
   const [documents, setDocuments] = useState<SourceDocument[] | null>(null);
   /** Excerpts the user left out, as `file:excerpt`. */
   const [leftOut, setLeftOut] = useState<string[]>([]);
+  const [remembering, setRemembering] = useState(false);
   /** Stopping makes an answer stale. */
   const run = useRef(0);
 
@@ -97,6 +99,28 @@ export function Excerpts({ projectId, root, sources }: Props) {
     const parts = documents.flatMap((file, f) => file.excerpts.map((part, p) => ({ key: `${f}:${p}`, part })));
     const kept = parts.filter(({ key }) => !leftOut.includes(key));
     const hidden = documents.reduce((sum, file) => sum + file.hidden, 0);
+    const files = documents.flatMap(({ path, fingerprint, excerpts, claims }, f) => {
+      const places = excerpts.filter((_, p) => !leftOut.includes(`${f}:${p}`)).map(({ place }) => place);
+      const says = claims.filter(({ place }) => places.includes(place));
+      return places.length ? [{ path, fingerprint, places, says }] : [];
+    });
+    const facts = files.flatMap(({ path, says }) => says.map((claim) => ({ ...claim, path })));
+
+    async function remember() {
+      const mine = run.current;
+      setRemembering(true);
+      setProblem("");
+      try {
+        const approved = files.map(({ path, fingerprint, places }) => ({ path, fingerprint, places }));
+        // The level can't change here, so it is still the one of the preview.
+        await api.rememberAnalysis(projectId, root, level, approved);
+        if (run.current === mine) onRemembered();
+      } catch (error) {
+        if (run.current === mine) setProblem(toAppError(error).message);
+      }
+      setRemembering(false);
+    }
+
     const secrets = !hidden
       ? "No likely secrets were found"
       : hidden === 1
@@ -145,8 +169,43 @@ export function Excerpts({ projectId, root, sources }: Props) {
           {kept.length.toLocaleString()} of {parts.length.toLocaleString()} excerpts kept ·{" "}
           {kept.reduce((sum, { part }) => sum + part.text.length, 0).toLocaleString()} characters
         </p>
-        <small>These stay in this window and nothing uses them yet. Closing forgets them.</small>
-        <button onClick={() => setDocuments(null)}>Choose other files</button>
+        <h3>What UnFold can remember</h3>
+        {facts.length > 0 ? (
+          <ul className="facts" aria-label="Facts to remember">
+            {facts.map((fact) => (
+              <li key={`${fact.path}:${fact.kind}`}>
+                <small>{factLabel(fact)}</small>
+                <p>{fact.text}</p>
+                <small>
+                  From <code>{fact.path}</code>, {fact.place}
+                </small>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>These excerpts have no description or dependencies to take facts from.</p>
+        )}
+        <small>
+          Remembering keeps these facts, the names, sizes and dates of the files, and where the excerpts are. It also keeps
+          the names of the other readable files, to tell you about new ones. It never keeps the excerpts, and it
+          replaces what was remembered from files before. From then on, opening this panel checks if those files
+          changed, and Refresh reads the changed ones again. You can forget all of it at any time.
+        </small>
+        {problem && <p role="alert">{problem}</p>}
+        <div className="flex">
+          <button className="primary" disabled={remembering || !files.length} onClick={remember}>
+            {remembering ? "Remembering…" : "Remember this"}
+          </button>
+          <button
+            disabled={remembering}
+            onClick={() => {
+              setProblem("");
+              setDocuments(null);
+            }}
+          >
+            Choose other files
+          </button>
+        </div>
       </div>
     );
   }
