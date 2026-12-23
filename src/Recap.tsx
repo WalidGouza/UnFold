@@ -41,6 +41,8 @@ const headings = {
   structure: "How it is organized",
   startup: "How its files say to start it",
   questions: "Left open",
+  note: "Note",
+  next: "Next step",
 };
 type Props = {
   selected?: string[];

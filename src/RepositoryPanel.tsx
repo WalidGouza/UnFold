@@ -194,7 +194,7 @@ export function RepositoryPanel({ projectId, checkpoints, remember, onRemember, 
           <small>
             {remember
               ? "Turning this off deletes the Git states already saved for this project."
-              : "Reads this repository each time you save a checkpoint, and keeps the branch, commit and changed file names. Never their contents."}
+              : "Reads this repository each time you save a checkpoint or resume, and keeps the branch, commit and changed file names. Never their contents."}
           </small>
         </span>
       </label>

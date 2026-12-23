@@ -5,6 +5,7 @@ use git2::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::Path,
     time::{Duration, Instant},
 };
@@ -17,12 +18,25 @@ const COUNT_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Change {
-    path: String,
+    pub path: String,
     staged: bool,
     unstaged: bool,
     untracked: bool,
     conflict: bool,
     unreadable: bool,
+}
+
+impl Change {
+    /// In a word, for a model that only sees the path.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Self { conflict: true, .. } => "conflict",
+            Self {
+                untracked: true, ..
+            } => "untracked",
+            _ => "changed",
+        }
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -163,7 +177,38 @@ fn observe(
 /// Compares today's commit and working tree with a checkpoint's. Never fetches or writes.
 pub fn since(root: &Path, saved: &Baseline) -> Result<Since, String> {
     let repo = open(root)?;
-    let now = observe(&repo, read)?;
+    let mut since = compare(&repo, saved)?;
+    if since.relation == Relation::Ahead {
+        net_changes(&repo, saved, &mut since, COUNT_TIME).map_err(unreadable)?;
+    }
+    Ok(since)
+}
+
+/// The same comparison without the files, and the full IDs of the commits made after the saved one.
+pub fn newer(root: &Path, saved: &Baseline) -> Result<(Since, HashSet<String>), String> {
+    let repo = open(root)?;
+    let since = compare(&repo, saved)?;
+    let after = || {
+        let mut walk = repo.revwalk()?;
+        if let Some(head) = &since.head {
+            walk.push(Oid::from_str(head)?)?;
+        }
+        if let Some(old) = &saved.head {
+            walk.hide(Oid::from_str(old)?)?;
+        }
+        walk.map(|id| Ok(id?.to_string()))
+            .collect::<Result<HashSet<_>, git2::Error>>()
+    };
+    let ids = if since.relation == Relation::Ahead {
+        after().map_err(unreadable)?
+    } else {
+        HashSet::new()
+    };
+    Ok((since, ids))
+}
+
+fn compare(repo: &Repository, saved: &Baseline) -> Result<Since, String> {
+    let now = observe(repo, read)?;
     let mut since = Since {
         relation: Relation::Same,
         ahead: 0,
@@ -195,11 +240,8 @@ pub fn since(root: &Path, saved: &Baseline) -> Result<Since, String> {
             reason: "This folder now belongs to a different repository.",
         }
     } else {
-        relate(&repo, saved, &mut since).map_err(unreadable)?
+        relate(repo, saved, &mut since).map_err(unreadable)?
     };
-    if since.relation == Relation::Ahead {
-        net_changes(&repo, saved, &mut since, COUNT_TIME).map_err(unreadable)?;
-    }
     Ok(since)
 }
 

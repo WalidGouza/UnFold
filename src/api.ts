@@ -128,7 +128,8 @@ export type Settings = {
 
 /** One generated sentence and the checkpoints it cites. */
 export type RecapMode = "quick" | "detailed" | "overview";
-export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion" | "purpose" | "structure" | "startup" | "questions"; text: string; sources: number[]; commits?: string[]; /** `F1` is the first excerpt sent. */ files?: string[]; facts?: number[] };
+/** `note` and `next` are the two fields of a checkpoint draft. Source 0 is what the user typed, and `W1` the first path sent. */
+export type Statement = { section?: "progress" | "changes" | "decisions" | "blockers" | "inconsistencies" | "suggestion" | "purpose" | "structure" | "startup" | "questions" | "note" | "next"; text: string; sources: number[]; commits?: string[]; /** `F1` is the first excerpt sent. */ files?: string[]; facts?: number[]; changes?: string[] };
 /** What goes to the model. Rust reads the text itself, and refuses what changed since it was shown. */
 export type Selection = {
   /** Progress and next step. */
@@ -139,8 +140,20 @@ export type Selection = {
   facts: { id: number; updatedAt: number }[];
   files: { path: string; place: string }[];
   revision: number | null;
+  /** Only while wrapping up: the form as it is, and paths of uncommitted changes. */
+  draft?: Pick<Draft, "progress" | "nextStep" | "decision">;
+  changes?: string[];
 };
 export type Commit = { id: string; date: string; subject: string };
+/** What Git can add to a checkpoint draft. Without `since`, nothing tells old from new, and `why` says so. */
+export type Evidence = {
+  branch: string | null;
+  commits: (Commit & { isNew: boolean })[];
+  changes: Since["changes"];
+  total: number;
+  since: { session: boolean; at: number } | null;
+  why: string | null;
+};
 export type RepositoryReport = {
   branch: string | null;
   commits: { id: string; timestamp: number; subject: string }[];
@@ -392,13 +405,14 @@ export const api = {
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
   /** Reads only and keeps nothing. */
-  catchMeUp: (projectId: number, selection: Selection, mode: RecapMode, provider: Provider) =>
+  catchMeUp: (projectId: number, selection: Selection, mode: RecapMode | "wrapUp", provider: Provider) =>
     invoke<Statement[]>("catch_me_up", { projectId, selection, mode, provider }),
   /** The key itself never comes back. An empty key deletes the saved one. */
   hasGroqKey: () => invoke<boolean>("has_groq_key"),
   saveGroqKey: (key: string) => invoke<void>("save_groq_key", { key }),
   /** Runs `git log` in the project folder, only when the user asks. */
   gitHistory: (projectId: number) => invoke<GitHistory>("git_history", { projectId }),
+  checkpointEvidence: (projectId: number) => invoke<Evidence>("checkpoint_evidence", { projectId }),
   stopRecap: () => invoke<void>("stop_recap"),
   /** Only after the user agreed to list `root`. `scope` is one folder inside it, or empty. */
   listFolder: (projectId: number, root: string, scope: string, onCount: (count: number) => void) => {
