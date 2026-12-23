@@ -8,6 +8,7 @@ import { Hero } from "./Hero";
 import { KindIcon, kinds } from "./items";
 import { LaunchPanel, isReview, launchSummary, states } from "./LaunchPanel";
 import { ProfileDialog, ProfilesDialog, RemoveProfileDialog, ResumeWithDialog, countActions } from "./ProfileDialogs";
+import { HandoffDialog } from "./HandoffDialog";
 import { KnowledgeCard, RecentChanges } from "./OverviewCards";
 import { type ProjectActions, ProjectTools, ResumeButton } from "./ProjectTools";
 import { Briefing, RecapButton } from "./Recap";
@@ -88,6 +89,7 @@ export function Workspace(props: Props) {
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [setup, setSetup] = useState<Setup>({ resources: [], profiles: [] });
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [handoff, setHandoff] = useState(false);
   /** A profile picked for the next launch only. */
   const [chosenId, setChosenId] = useState<number>();
   const [historyText, setHistoryText] = useState("");
@@ -286,6 +288,12 @@ export function Workspace(props: Props) {
                 Suggest checkpoint
               </button>
             )}
+            {view === "overview" && (
+              <button onClick={() => setHandoff(true)}>
+                <Copy />
+                Copy for Agent
+              </button>
+            )}
           </>
         )}
       </Hero>
@@ -359,6 +367,17 @@ export function Workspace(props: Props) {
             />
           </div>
         </div>
+      )}
+
+      {handoff && (
+        <HandoffDialog
+          project={project}
+          onClose={() => setHandoff(false)}
+          onDone={(done) => {
+            setHandoff(false);
+            notify(done);
+          }}
+        />
       )}
 
       <div className="view" hidden={view !== "workspace"}>

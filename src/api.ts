@@ -401,6 +401,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
+  /** Asks where, then writes this exact text. Nothing when the user cancelled. */
+  exportHandoff: (name: string, text: string) => invoke<string | null>("export_handoff", { name, text }),
   exportBackup: () => invoke<string | null>("export_backup"),
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */

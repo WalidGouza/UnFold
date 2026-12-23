@@ -599,6 +599,33 @@ async fn export_backup(
     Ok(Some(file))
 }
 
+/// Windows refuses these characters in file names.
+fn file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
+        .collect()
+}
+
+/// Asks where to save the text the user reviewed, and writes exactly that. Reads and changes
+/// nothing of the project, so it doesn't count as activity.
+#[tauri::command]
+async fn export_handoff(
+    window: WebviewWindow,
+    name: String,
+    text: String,
+) -> Result<Option<String>> {
+    let Some(file) = chooser(&window, None)
+        .add_filter("Markdown", &["md"])
+        .set_file_name(format!("{} handoff.md", file_name(&name)))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    std::fs::write(&file, text)?;
+    Ok(Some(file))
+}
+
 /// Asks where to save the profile. Gives back the file, or nothing if the user cancelled.
 #[tauri::command]
 async fn export_profile(
@@ -608,11 +635,7 @@ async fn export_profile(
     profile_id: i64,
     name: String,
 ) -> Result<Option<String>> {
-    // Windows refuses these characters in file names.
-    let name: String = name
-        .chars()
-        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
-        .collect();
+    let name = file_name(&name);
     let Some(file) = chooser(&window, None)
         .add_filter("UnFold launch profile", &["json"])
         .set_file_name(format!("{name} launch profile.json"))
@@ -792,6 +815,7 @@ pub fn run() {
             preview_backup,
             search,
             export_profile,
+            export_handoff,
             import_profile,
             restore_backup
         ])

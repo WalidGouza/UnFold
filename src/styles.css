@@ -656,3 +656,4 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .suggest-list {display:grid;gap:16px;margin:-4px;padding:4px;max-height:260px;overflow:auto}
 .suggest-list:not(:has(*)) {display:none}
 .suggest [role=status]:empty {display:none}
+form textarea.handoff {font:13px/1.55 ui-monospace,Consolas,monospace;letter-spacing:0}
