@@ -1,6 +1,7 @@
 import { File, Folder, FolderSearch, Link2, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Inventory, api, toAppError } from "./api";
+import { Correction, ProjectIdentity } from "./ProjectType";
+import { type Inventory, type ProjectType, api, toAppError } from "./api";
 import { Field, Time } from "./ui";
 
 const icons = { file: File, folder: Folder, link: Link2 };
@@ -17,17 +18,26 @@ function size(bytes: number) {
   return n.toLocaleString(undefined, { style: "unit", unit: units[unit], unitDisplay: "narrow", maximumFractionDigits: n < 10 ? 1 : 0 });
 }
 
-type Props = { projectId: number; root: string; onClose: () => void };
+type Props = {
+  projectId: number;
+  root: string;
+  /** The user's correction, which needs no list. */
+  types: ProjectType[];
+  onTypes: (types: ProjectType[]) => void;
+  onClose: () => void;
+};
 
 /**
  * Asks before the folder is read, then shows what was found and why. The list lives here only,
  * so closing forgets it. Mounted per project and folder.
  */
-export function FolderInventory({ projectId, root, onClose }: Props) {
+export function FolderInventory({ projectId, root, types, onTypes, onClose }: Props) {
   const panel = useRef<HTMLElement>(null);
   const [scope, setScope] = useState("");
   const [count, setCount] = useState<number | null>(null);
   const [inventory, setInventory] = useState<Inventory | null>(null);
+  /** Starts the suggestions afresh with each list. */
+  const [lists, setLists] = useState(0);
   const [problem, setProblem] = useState("");
   const [included, setIncluded] = useState(true);
   const [shown, setShown] = useState(PAGE);
@@ -53,6 +63,7 @@ export function FolderInventory({ projectId, root, onClose }: Props) {
       const found = await api.listFolder(projectId, root, scope, (n) => run.current === mine && setCount(n));
       if (run.current !== mine) return;
       setInventory(found);
+      setLists(mine);
       setIncluded(true);
       setShown(PAGE);
     } catch (error) {
@@ -95,6 +106,8 @@ export function FolderInventory({ projectId, root, onClose }: Props) {
           <X />
         </button>
       </div>
+
+      <Correction types={types} onSave={onTypes} />
 
       {!inventory && (
         <>
@@ -163,6 +176,13 @@ export function FolderInventory({ projectId, root, onClose }: Props) {
           ) : (
             <small>Everything your rules and UnFold’s allow is listed.</small>
           )}
+          <ProjectIdentity
+            key={lists}
+            projectId={projectId}
+            root={root}
+            identity={inventory.identity}
+            corrected={types.length > 0}
+          />
           <div className="flex" role="group" aria-label="Entries shown">
             {[true, false].map((value) => (
               <button

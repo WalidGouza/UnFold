@@ -302,6 +302,12 @@ export function App() {
         on ? "Change tracking on. Pick the files to compare." : "Change tracking off",
         id,
       ),
+    onTypes: ({ id }, types) =>
+      saveThenReload(
+        () => api.setProjectTypes(id, types),
+        types.length ? "Project type saved" : "Project type removed",
+        id,
+      ),
     onRememberGit: ({ id }, on) =>
       saveThenReload(
         () => api.setGitSnapshots(id, on),

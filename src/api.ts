@@ -7,6 +7,9 @@ export type Status = (typeof statuses)[number];
 
 export type Category = { id: number; name: string; color: string };
 
+export const projectTypes = ["software", "data", "writing", "research", "coursework", "design", "other"] as const;
+export type ProjectType = (typeof projectTypes)[number];
+
 export type Project = {
   id: number;
   name: string;
@@ -22,6 +25,8 @@ export type Project = {
   trackChanges: boolean;
   /** The user agreed to read the Git state at each checkpoint. */
   gitSnapshots: boolean;
+  /** What the user says it is. Empty without a correction. */
+  types: ProjectType[];
   lastActivityAt: number;
   /** Place in the Pinned strip, 1 to 3. */
   pin: number | null;
@@ -169,7 +174,14 @@ export type FolderEntry = {
   reason: string;
 };
 /** `partial` says why this isn't the whole folder. */
-export type Inventory = { entries: FolderEntry[]; partial: string[] };
+export type Inventory = { entries: FolderEntry[]; partial: string[]; identity: Identity };
+/** Suggested from included names only. `manifests` can be read for dependencies, if the user agrees. */
+export type Identity = {
+  types: { type: ProjectType; likely: boolean; reason: string; evidence: string[]; total: number }[];
+  components: { path: string; tools: { name: string; evidence: string }[] }[];
+  manifests: string[];
+};
+export type Manifest = { path: string; tools: string[]; dependencies: string[]; problem: string | null };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -323,6 +335,11 @@ export const api = {
     return invoke<Inventory>("list_folder", { projectId, root, scope, progress });
   },
   stopListing: () => invoke<void>("stop_listing"),
+  /** Only the files the user ticked. */
+  readManifests: (projectId: number, root: string, paths: string[]) =>
+    invoke<Manifest[]>("read_manifests", { projectId, root, paths }),
+  /** An empty list removes the correction. */
+  setProjectTypes: (projectId: number, types: ProjectType[]) => invoke<void>("set_project_types", { projectId, types }),
   listTemplates: () => invoke<Template[]>("list_templates"),
   templateDraft: (projectId: number) => invoke<DraftItem[]>("template_draft", { projectId }),
   saveTemplate: (projectId: number, name: string, choices: Record<string, Choice>) =>

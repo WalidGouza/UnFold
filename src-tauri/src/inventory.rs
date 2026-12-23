@@ -1,8 +1,10 @@
 //! What a project folder holds: names, sizes and dates, listed when the user asks and kept nowhere.
-//! The only files opened are `.gitignore` and `.unfoldignore`, to respect them.
+//! Listing opens only `.gitignore` and `.unfoldignore`, to respect them. Other files are read one
+//! by one, after a separate consent, and only if the list would include them.
 
 use std::{
     collections::VecDeque,
+    fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
     rc::Rc,
@@ -20,12 +22,14 @@ use serde::Serialize;
 
 use crate::{
     error::{AppError, Result},
+    identify::{Identity, identify},
     library::Library,
 };
 
 const MAX_ENTRIES: usize = 10_000;
 const MAX_LEVELS: usize = 20;
-const MAX_RULES_BYTES: u64 = 1_000_000;
+/// For ignore rules and package files, which are far smaller.
+const MAX_BYTES: u64 = 1_000_000;
 
 /// In one folder, a later file wins over an earlier one.
 const RULE_FILES: [&str; 2] = [".gitignore", ".unfoldignore"];
@@ -81,6 +85,8 @@ pub struct Inventory {
     pub entries: Vec<Entry>,
     /// Why this isn't the whole folder. Empty only when every eligible folder was listed.
     pub partial: Vec<String>,
+    /// What the included names suggest.
+    pub identity: Identity,
 }
 
 /// The rules of one file, for everything below its folder.
@@ -112,6 +118,35 @@ fn rules<'a>(lines: impl Iterator<Item = &'a str>) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
+fn read_text(file: File) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The text of one file, if a list of the folder would include it right now.
+fn read_one(root: &Path, path: &str) -> std::result::Result<String, &'static str> {
+    const LEFT_OUT: &str = "It’s no longer in the list";
+    let listed = scan(root, path, MAX_LEVELS, &AtomicBool::new(false), |_| {});
+    let listed = listed.map_err(|_| LEFT_OUT)?;
+    let entry = listed.entries.last().ok_or(LEFT_OUT)?;
+    if entry.path != path || !entry.included || entry.kind != Kind::File {
+        return Err(LEFT_OUT);
+    }
+    let read = handle::root(root).and_then(|real| {
+        let real = real.ok_or(io::ErrorKind::NotFound)?;
+        // Windows' own separator, so the path compares equal to the real one.
+        read_text(handle::open(&real.join(path.replace('/', "\\")))?)
+    });
+    read.map_err(|error| match error.kind() {
+        io::ErrorKind::FileTooLarge => "It’s larger than 1 MB",
+        _ => unreadable(&error),
+    })
+}
+
 /// The rule files of one folder. Any that exists but can't be read is an error, because
 /// listing the folder without it could show what the user excluded.
 fn read_rules(folder: &Pending) -> io::Result<Vec<Rc<Rules>>> {
@@ -125,12 +160,7 @@ fn read_rules(folder: &Pending) -> io::Result<Vec<Rc<Rules>>> {
         if file.metadata()?.is_dir() {
             continue;
         }
-        let mut bytes = Vec::new();
-        file.take(MAX_RULES_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RULES_BYTES {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        let text = String::from_utf8_lossy(&bytes);
+        let text = read_text(file)?;
         all.push(Rc::new(Rules {
             prefix: folder.relative.len(),
             file: format!("{}{name}", folder.relative),
@@ -293,7 +323,11 @@ fn scan(
     if failed > 0 {
         partial.push(format!("Folders that couldn’t be read: {failed}."));
     }
-    Ok(Inventory { entries, partial })
+    Ok(Inventory {
+        identity: identify(&entries),
+        entries,
+        partial,
+    })
 }
 
 impl Library {
@@ -306,12 +340,7 @@ impl Library {
         scope: String,
         progress: impl FnMut(usize) + Send + 'static,
     ) -> Result<Inventory> {
-        let root = self.active_root(project_id).await?;
-        if root != shown {
-            return Err(AppError::Invalid(
-                "The project folder changed. Close this and open it again.",
-            ));
-        }
+        let root = self.shown_root(project_id, shown).await?;
         let stop = Arc::new(AtomicBool::new(false));
         {
             // Its own block: a lock can't be held while waiting below.
@@ -323,6 +352,36 @@ impl Library {
         })
         .await
         .map_err(|_| AppError::Invalid("The listing stopped unexpectedly. Try again."))?
+    }
+
+    /// Calling this is the user's consent to read exactly these files, once.
+    pub(crate) async fn read_included(
+        &self,
+        project_id: i64,
+        shown: &str,
+        paths: Vec<String>,
+    ) -> Result<Vec<(String, std::result::Result<String, &'static str>)>> {
+        let root = self.shown_root(project_id, shown).await?;
+        tokio::task::spawn_blocking(move || {
+            let read = |path: String| {
+                let text = read_one(Path::new(&root), &path);
+                (path, text)
+            };
+            paths.into_iter().map(read).collect()
+        })
+        .await
+        .map_err(|_| AppError::Invalid("The reading stopped unexpectedly. Try again."))
+    }
+
+    /// The project folder, if it is still the one the window named when the user agreed.
+    async fn shown_root(&self, project_id: i64, shown: &str) -> Result<String> {
+        let root = self.active_root(project_id).await?;
+        if root != shown {
+            return Err(AppError::Invalid(
+                "The project folder changed. Close this and open it again.",
+            ));
+        }
+        Ok(root)
     }
 
     pub fn stop_inventory(&self) {

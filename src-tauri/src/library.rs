@@ -18,6 +18,7 @@ use sqlx::{
 use crate::{
     changes::{GitState, save_baselines, save_snapshot},
     error::{AppError, Result},
+    identify::Type,
     platform::Platform,
     settings::Terminal,
 };
@@ -68,6 +69,8 @@ pub struct Project {
     pub track_changes: bool,
     /// The user agreed to read the Git state at each checkpoint.
     pub git_snapshots: bool,
+    /// What the user says this project is. Empty without a correction.
+    pub types: Json<Vec<Type>>,
     pub last_activity_at: i64,
     /// Place in the Pinned strip, 1 to 3. Archiving removes it.
     pub pin: Option<i64>,
@@ -287,7 +290,8 @@ impl Library {
         Ok(sqlx::query_as(
             "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes, p.git_snapshots,
                     p.last_activity_at, p.pin, p.category_id, c.name AS category_name, c.color AS category_color,
-                    k.progress, k.next_step
+                    k.progress, k.next_step,
+                    (SELECT json_group_array(type) FROM project_types WHERE project_id = p.id) AS types
              FROM projects p
              LEFT JOIN categories c ON c.id = p.category_id
              LEFT JOIN checkpoints k

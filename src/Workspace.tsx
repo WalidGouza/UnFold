@@ -301,7 +301,14 @@ export function Workspace(props: Props) {
       </section>
 
       {listing && !project.archived && (
-        <FolderInventory key={project.rootPath} projectId={project.id} root={project.rootPath} onClose={closeListing} />
+        <FolderInventory
+          key={project.rootPath}
+          projectId={project.id}
+          root={project.rootPath}
+          types={project.types}
+          onTypes={(types) => actions.onTypes(project, types)}
+          onClose={closeListing}
+        />
       )}
 
       <div className="columns overview-row">

@@ -464,13 +464,26 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .inventory p { margin:0; overflow-wrap:anywhere; }
 .inventory dl { margin:0; }
 .inventory form { align-items:end; }
-.inventory form label { flex:0 1 320px; gap:6px; }
+.inventory form > label { flex:0 1 320px; gap:6px; }
 .inventory > button { justify-self:start; }
 .inventory button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
 .inventory [role=status]:empty { display:none; }
 .inventory .git-items { max-height:420px; }
 .inventory .git-items span { display:flex; align-items:center; gap:8px; min-width:0; overflow-wrap:anywhere; }
 .inventory .git-items svg { flex:none; width:16px; height:16px; color:var(--sub); }
+
+.inventory h3 { margin:6px 0 0; }
+.inventory form:has(.types) { display:flex; flex-wrap:wrap; align-items:center; gap:11px; }
+.types { display:flex; flex-wrap:wrap; flex:1 0 100%; gap:8px 18px; }
+.types > small { flex-basis:100%; }
+.types label { display:flex; align-items:center; gap:7px; cursor:pointer; overflow-wrap:anywhere; }
+.types input { width:17px; height:17px; flex:none; accent-color:var(--accent); }
+.identity { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.inventory .identity li small { display:flex; flex-wrap:wrap; gap:4px 14px; overflow-wrap:anywhere; }
+.identity .git-items:empty { display:none; }
+.identity details { margin:0; padding:0; min-width:0; }
+.identity .git-items { overflow-x:hidden; }
+.identity details[open] { flex-basis:100%; }
 
 /* Briefing belongs to the workspace, without a focus trap. */
 .hero .catch-action, .briefing {

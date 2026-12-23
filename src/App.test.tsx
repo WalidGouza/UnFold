@@ -42,6 +42,7 @@ const storefront: Project = {
   archived: false,
   trackChanges: false,
   gitSnapshots: false,
+  types: [],
   lastActivityAt: Date.now(),
   pin: null,
   progress: "Registration works",
@@ -1295,6 +1296,7 @@ test("F01: the folder is listed only after consent, with counts, reasons and a p
   const entry = (path: string, included: boolean, reason: string) => ({
     path, kind: "file", size: 2048, modified: 0, included, reason,
   });
+  const nothing = { types: [], components: [], manifests: [] };
   let answer: (value: unknown) => void = () => {};
   commands.list_folder = () => new Promise((resolve) => (answer = resolve));
   render(<App />);
@@ -1318,7 +1320,7 @@ test("F01: the folder is listed only after consent, with counts, reasons and a p
   again.getByText(/^Listing… 1.?200 entries/);
   await userEvent.click(again.getByRole("button", { name: "Stop" }));
   expect(calls("stop_listing")).toHaveLength(1);
-  await act(async () => answer({ entries: [entry("late.md", true, "")], partial: [] }));
+  await act(async () => answer({ entries: [entry("late.md", true, "")], partial: [], identity: nothing }));
   expect(again.queryByText("late.md")).toBeNull();
 
   await userEvent.click(again.getByRole("button", { name: "List the folder" }));
@@ -1326,6 +1328,7 @@ test("F01: the folder is listed only after consent, with counts, reasons and a p
     answer({
       entries: [entry("docs/plan.md", true, "No rule excludes it"), entry("docs/.env", false, "May hold secrets")],
       partial: ["It stopped at 2 entries."],
+      identity: nothing,
     }),
   );
   again.getByText("docs/plan.md");
@@ -1335,6 +1338,58 @@ test("F01: the folder is listed only after consent, with counts, reasons and a p
   await userEvent.click(again.getByRole("button", { name: /Skipped · 1/ }));
   again.getByText("docs/.env");
   again.getByText(/May hold secrets/);
+});
+
+test("F03: suggestions show their files, package files are read only when ticked, and a correction wins", async () => {
+  let types: string[] = [];
+  commands.list_projects = () => [{ ...storefront, types }];
+  commands.set_project_types = (args) => void (types = args.types);
+  commands.list_folder = () => ({
+    entries: [],
+    partial: [],
+    identity: {
+      types: [
+        { type: "software", likely: true, reason: "Package or build files", evidence: ["package.json"], total: 4 },
+        { type: "writing", likely: false, reason: "Text documents", evidence: ["plan.docx"], total: 1 },
+      ],
+      components: [{ path: "api", tools: [{ name: "Rust", evidence: "api/Cargo.toml" }] }],
+      manifests: ["package.json", "api/Cargo.toml"],
+    },
+  });
+  commands.read_manifests = () => [
+    { path: "package.json", tools: ["React"], dependencies: ["left-pad", "react"], problem: null },
+  ];
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Understand this project" }));
+  const panel = within(screen.getByRole("region", { name: "Understand this project" }));
+  await userEvent.click(panel.getByRole("button", { name: "List the folder" }));
+  const suggested = within(await panel.findByRole("list", { name: "Suggested types" }));
+  suggested.getByText("Package or build files: package.json and 3 more");
+  suggested.getByText(/Possible/);
+  panel.getByText("Cargo.toml");
+
+  expect(calls("read_manifests")).toEqual([]);
+  await userEvent.click(panel.getByRole("checkbox", { name: "api/Cargo.toml" }));
+  await userEvent.click(panel.getByRole("button", { name: "Read these files" }));
+  await panel.findByText("React · 2 declared");
+  panel.getByText(/doesn’t mean installed or used/);
+  expect(calls("read_manifests")).toEqual([
+    ["read_manifests", { projectId: 1, root: "D:\\Projects\\Storefront", paths: ["package.json"] }],
+  ]);
+
+  await userEvent.click(panel.getByRole("button", { name: "Set the type yourself" }));
+  await userEvent.click(panel.getByRole("checkbox", { name: "Research" }));
+  await userEvent.click(panel.getByRole("button", { name: "Save type" }));
+  await panel.findByText("Research");
+  panel.getByText(/You said/);
+  // The suggestions stay visible beside it, and it can be undone.
+  panel.getByText("What the file names suggest");
+  suggested.getByText("Software");
+  await userEvent.click(panel.getByRole("button", { name: "Use suggestions" }));
+  await panel.findByRole("button", { name: "Set the type yourself" });
+  expect(types).toEqual([]);
+  expect(calls("resume_project")).toEqual([]);
 });
 
 test("M6.5: no repository panel or status scan for an ordinary project", async () => {

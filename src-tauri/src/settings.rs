@@ -97,15 +97,16 @@ impl Default for Settings {
 }
 
 const FORMAT: &str = "UnFold backup";
-/// Version 2 added templates. Version 1 backups restore without any.
-const VERSION: u32 = 2;
+/// Version 2 added templates, and version 3 corrected project types. Older backups restore without.
+const VERSION: u32 = 3;
 
 /// In the order they can be filled: each table only refers to the ones before it.
 /// Run records, change baselines and approvals stay out: they describe this machine.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
     "categories",
     "templates",
     "projects",
+    "project_types",
     "checkpoints",
     "resources",
     "profiles",
@@ -420,7 +421,7 @@ mod tests {
             ),
             broken(
                 "newer.json",
-                text.replace("\"version\": 2", "\"version\": 3"),
+                text.replace("\"version\": 3", "\"version\": 4"),
             ),
             broken("status.json", text.replace("\"paused\"", "\"sleeping\"")),
             broken(

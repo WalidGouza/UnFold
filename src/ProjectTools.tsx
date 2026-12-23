@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, Ellipsis, FolderOpen, LayoutTemplate, Pencil, Pin, PinOff, Sparkles, Play, Star, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Project } from "./api";
+import type { Project, ProjectType } from "./api";
 
 export type ProjectActions = {
   onRecap?: (project: Project) => void;
@@ -13,6 +13,8 @@ export type ProjectActions = {
   onPin: (project: Project) => void;
   /** Turns change tracking on or off. Off forgets every baseline. */
   onTrack: (project: Project, on: boolean) => void;
+  /** The user's own project type. An empty list goes back to suggestions. */
+  onTypes: (project: Project, types: ProjectType[]) => void;
   onRememberGit: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;

@@ -1,5 +1,6 @@
 mod changes;
 mod error;
+mod identify;
 mod inventory;
 mod launch;
 mod library;
@@ -17,12 +18,13 @@ use std::{
 };
 
 use error::Result;
+use identify::Manifest;
 use inventory::Inventory;
 use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use recap::{GitHistory, Statement};
 use settings::{BackupSummary, Settings};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogKind};
 use templates::{Choice, DraftItem, Template, TemplatePreview};
@@ -123,6 +125,26 @@ async fn list_folder(
             }
         })
         .await
+}
+
+/// Reads the dependency names of the package files the user ticked.
+#[tauri::command]
+async fn read_manifests(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<Manifest>> {
+    library.read_manifests(project_id, &root, paths).await
+}
+
+#[tauri::command]
+async fn set_project_types(
+    library: State<'_, Library>,
+    project_id: i64,
+    types: BTreeSet<identify::Type>,
+) -> Result<()> {
+    library.set_project_types(project_id, types).await
 }
 
 #[tauri::command]
@@ -588,6 +610,8 @@ pub fn run() {
             git_history,
             list_folder,
             stop_listing,
+            read_manifests,
+            set_project_types,
             has_groq_key,
             save_groq_key,
             repository_marker,

@@ -20,6 +20,8 @@ tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2.9.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "rt", "sync", "time"] }
+# Cargo.toml and pyproject.toml of the user's projects.
+toml = "1.2.3"
 # Credential Manager for the Groq key, and folders opened without following links.
 # Tauri already builds this crate.
 windows = { version = "0.62.2", features = ["Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
