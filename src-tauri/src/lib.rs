@@ -363,6 +363,11 @@ async fn set_tracking(library: State<'_, Library>, project_id: i64, on: bool) ->
 }
 
 #[tauri::command]
+async fn set_files_online(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
+    library.set_files_online(project_id, on).await
+}
+
+#[tauri::command]
 async fn set_git_snapshots(library: State<'_, Library>, project_id: i64, on: bool) -> Result<()> {
     library.set_git_snapshots(project_id, on).await
 }
@@ -732,6 +737,7 @@ pub fn run() {
             set_pins,
             set_tracking,
             set_git_snapshots,
+            set_files_online,
             since_checkpoint,
             set_resource_tracked,
             check_changes,

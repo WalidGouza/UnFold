@@ -69,6 +69,8 @@ pub struct Project {
     pub track_changes: bool,
     /// The user agreed to read the Git state at each checkpoint.
     pub git_snapshots: bool,
+    /// The user agreed that ticked file excerpts and project facts can go to Groq.
+    pub files_online: bool,
     /// What the user says this project is. Empty without a correction.
     pub types: Json<Vec<Type>>,
     pub last_activity_at: i64,
@@ -288,7 +290,7 @@ impl Library {
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
         Ok(sqlx::query_as(
-            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes, p.git_snapshots,
+            "SELECT p.id, p.name, p.root_path, p.status, p.cover, p.favorite, p.archived, p.track_changes, p.git_snapshots, p.files_online,
                     p.last_activity_at, p.pin, p.category_id, c.name AS category_name, c.color AS category_color,
                     k.progress, k.next_step,
                     (SELECT json_group_array(type) FROM project_types WHERE project_id = p.id) AS types

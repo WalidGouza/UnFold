@@ -193,7 +193,7 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
                 <b>Provider</b>
                 <small>
                   {groq
-                    ? "Online. The notes and commit messages you select are sent to Groq each time you generate."
+                    ? "Online. What you select is sent to Groq each time you generate. Files and project facts need your yes for each project."
                     : "Ollama on this computer. Your notes stay here."}
                 </small>
               </span>

@@ -16,6 +16,7 @@ export type ProjectActions = {
   /** The user's own project type. An empty list goes back to suggestions. */
   onTypes: (project: Project, types: ProjectType[]) => void;
   onRememberGit: (project: Project, on: boolean) => void;
+  onFilesOnline: (project: Project, on: boolean) => void;
   onArchive: (project: Project) => void;
   onEdit: (project: Project) => void;
   onSaveTemplate: (project: Project) => void;

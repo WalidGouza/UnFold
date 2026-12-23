@@ -60,6 +60,9 @@ type Props = {
   root: string;
   types: ProjectType[];
   onUnderstand: () => void;
+  /** The user agreed to send ticked files and facts of this project to Groq. */
+  filesOnline: boolean;
+  onFilesOnline: (on: boolean) => void;
   onClose: () => void;
 };
 
@@ -92,7 +95,7 @@ function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
  * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, provider, model, onClose, selected, working, overview, root, types, onUnderstand }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, onClose, selected, working, overview, root, types, onUnderstand, filesOnline, onFilesOnline }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
     if (overview) return "overview";
@@ -102,6 +105,9 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
   const offered = checkpoints.slice(0, 3);
   const panel = useRef<HTMLElement>(null);
   const groq = provider === "groq";
+  /** Files, and facts that can quote them, go online only after a yes for this project. */
+  const withFiles = !groq || filesOnline;
+  const place = groq ? "on Groq, online" : "on this computer";
   // Online, the text is open from the start: it leaves this computer.
   const [custom, setCustom] = useState(groq || !!selected || !offered.length);
   const [older, setOlder] = useState(false);
@@ -145,9 +151,8 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
     notes: checkpoints.filter((c) => chosen.has(c.id) && (c.progress || c.nextStep)),
     decisions: checkpoints.filter((c) => chosenDecisions.has(c.id) && c.decision),
     commits: git?.commits.filter(({ id }) => chosenCommits.has(id)) ?? [],
-    // These two stay on this computer, so only the local model gets them.
-    facts: groq ? [] : facts.filter(({ id }) => !skippedFacts.has(id)),
-    parts: groq || !found ? [] : startsFirst(found.excerpts).filter((part) => chosenParts.has(placeOf(part))),
+    facts: !withFiles ? [] : facts.filter(({ id }) => !skippedFacts.has(id)),
+    parts: !withFiles || !found ? [] : startsFirst(found.excerpts).filter((part) => chosenParts.has(placeOf(part))),
   };
   const noteItem = (c: Checkpoint) => ({ key: `note-${c.id}`, text: c.progress + c.nextStep });
   // The latest saved state and the user's corrections first, then what Git saw, then the rest.
@@ -411,7 +416,7 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
           <GitCommitHorizontal aria-hidden />
           {count(sent.commits.length, "commit")}
         </small>
-        {!groq && (
+        {withFiles && (
           <small>
             <FileText aria-hidden />
             {count(sent.facts.length, "fact")} · {count(sent.parts.length, "excerpt")}
@@ -439,8 +444,32 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
             ? "Choose a checkpoint or read Git history to get started."
             : ""}
       </div>
-      {groq && <small>Generating a recap sends the selected notes and commit messages to Groq, online.</small>}
-      {groq && <small>Your files and what you said about the project aren’t sent to Groq.</small>}
+      {groq && (
+        <small>
+          Generating a recap sends the selected notes and commit messages
+          {filesOnline && ", and the ticked file excerpts and project facts,"} to Groq, online.
+        </small>
+      )}
+      {groq && (
+        <div className="brief-hint">
+          <p>
+            {filesOnline
+              ? "You allowed ticked file excerpts and project facts of this project to go to Groq."
+              : "Your files and what you said about the project aren’t sent to Groq. If you allow it, the excerpts and facts you tick leave this computer, with the files’ paths. Likely secrets are hidden, but some can be missed."}
+          </p>
+          <button
+            disabled={writing}
+            onClick={() => {
+              setRecap(null);
+              // What would go online is on screen before it can be sent.
+              if (!filesOnline) setCustom(true);
+              onFilesOnline(!filesOnline);
+            }}
+          >
+            {filesOnline ? "Keep them on this computer" : "Allow for this project"}
+          </button>
+        </div>
+      )}
       <small>
         {used.toLocaleString()} of {MAX_TEXT.toLocaleString()} characters
         {leftOut("room") > 0 && ` · ${leftOut("room")} left out, over the limit`}
@@ -479,7 +508,7 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
         <div className="brief-sources">
           <fieldset className="checklist" disabled={writing}>
             <legend>
-              Notes sent to {model} {groq ? "on Groq, online" : "on this computer"}
+              Notes sent to {model} {place}
             </legend>
             {candidates.map((checkpoint) => (
               <label key={checkpoint.id} className="choice note">
@@ -525,9 +554,9 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
               ))}
             </fieldset>
           )}
-          {!groq && facts.length > 0 && (
+          {withFiles && facts.length > 0 && (
             <fieldset className="checklist" disabled={writing}>
-              <legend>What you said about the project, sent to {model}</legend>
+              <legend>What you said about the project, sent to {model} {place}</legend>
               {facts.map((fact) => (
                 <label key={fact.id} className="choice note">
                   <input
@@ -544,9 +573,9 @@ export function Briefing({ projectId, checkpoints, provider, model, onClose, sel
               ))}
             </fieldset>
           )}
-          {!groq && (mode !== "overview" || found) && (
+          {withFiles && (mode !== "overview" || found) && (
             <fieldset className="checklist" disabled={writing}>
-              <legend>File excerpts sent to {model} on this computer</legend>
+              <legend>File excerpts sent to {model} {place}</legend>
               {found ? (
                 <>
                   <small>These are the excerpts you approved. Files that changed since are left out.</small>

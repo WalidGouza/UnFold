@@ -2,9 +2,9 @@
 //!
 //! It runs on Ollama, installed separately on this machine, or on Groq, online, if the user
 //! switched to it and gave a key. Neither stands in for the other. UnFold sends the chosen
-//! checkpoints' text and nothing else: no files, paths, commands or other projects. Only the local
-//! model can also get excerpts of approved files and the user's own facts about the project, which
-//! can quote those files. Groq never does.
+//! checkpoints' text, and when the user ticks them, excerpts of approved files with their paths and
+//! the user's own facts about the project, which can quote those files. Groq gets these two only
+//! after the user agreed for that project. Commands and other projects never go.
 //! The model gets no tools, and its answer is only shown. Nothing is stored.
 //! When the user ticks them, the subjects of recent Git commits go too, read with `git log`.
 
@@ -330,6 +330,16 @@ impl Library {
             .set_groq_key((!key.is_empty()).then_some(key))?)
     }
 
+    pub async fn set_files_online(&self, project_id: i64, on: bool) -> Result<()> {
+        self.active_root(project_id).await?;
+        sqlx::query("UPDATE projects SET files_online = ? WHERE id = ?")
+            .bind(on)
+            .bind(project_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
     /// `shown` is where the window said the notes would go. They never go anywhere else.
     pub async fn briefing(
         &self,
@@ -353,11 +363,7 @@ impl Library {
             facts: said,
             ..
         } = selection;
-        if provider == Provider::Groq && !(picks.is_empty() && said.is_empty()) {
-            return Err(AppError::Invalid(
-                "Your files and project facts never go to Groq. Leave them out, or use the local model.",
-            ));
-        }
+        let from_files = !(picks.is_empty() && said.is_empty());
         let key = match provider {
             Provider::Local => None,
             Provider::Groq => Some(
@@ -458,6 +464,18 @@ impl Library {
                 "That's too much text at once. Untick something.",
             ));
         }
+        // Asked last, so an agreement taken back while the files were read counts.
+        if provider == Provider::Groq && from_files {
+            let agreed: bool = sqlx::query_scalar("SELECT files_online FROM projects WHERE id = ?")
+                .bind(project_id)
+                .fetch_one(&self.db)
+                .await?;
+            if !agreed {
+                return Err(AppError::Invalid(
+                    "You haven't agreed to send this project's files and facts to Groq.",
+                ));
+            }
+        }
         let file_ids: Vec<String> = (1..=files.len()).map(|n| format!("F{n}")).collect();
 
         // Nothing quoted can close its own tag and pass for something else.
@@ -557,7 +575,11 @@ impl Library {
         if provider == Provider::Groq {
             // Groq's strict mode documents neither `maxItems` nor lists of allowed numbers, so an
             // empty choice is left out and `checked` alone guards the note ids and the length.
-            properties["sources"] = json!({ "type": "array", "items": { "type": "integer" } });
+            let numbers = json!({ "type": "array", "items": { "type": "integer" } });
+            if !facts.is_empty() {
+                properties["facts"] = numbers.clone();
+            }
+            properties["sources"] = numbers;
             let fields = properties
                 .as_object_mut()
                 .expect("it was built as an object");
@@ -854,7 +876,7 @@ mod tests {
         library.save_settings(settings).await.unwrap();
         library.save_groq_key("gsk_test").unwrap();
         let online = ask(select(updated), Provider::Groq).await.unwrap_err();
-        assert!(online.to_string().contains("never go to Groq"), "{online}");
+        assert!(online.to_string().contains("haven't agreed"), "{online}");
         assert!(received.try_recv().is_err());
     }
 
@@ -1321,8 +1343,49 @@ mod tests {
         let online = ask(vec![pick("lines 1–3")], Provider::Groq)
             .await
             .unwrap_err();
-        assert!(online.to_string().contains("never go to Groq"), "{online}");
+        assert!(online.to_string().contains("haven't agreed"), "{online}");
         assert!(received.try_recv().is_err());
+
+        // After a yes for this project, exactly the ticked excerpt goes out.
+        library
+            .add_fact(id, FactKind::Purpose, "", "Unticked fact")
+            .await
+            .unwrap();
+        library.set_files_online(id, true).await.unwrap();
+        let reply = json!({ "statements": good }).to_string();
+        let reply = json!({ "choices": [{ "message": { "content": reply } }] }).to_string();
+        let (url, received) = runtime(vec![(200, reply)]);
+        library.groq_url = url;
+        let picks = excerpts(vec![pick("lines 1–3")]);
+        let recap = library
+            .briefing(id, picks, Mode::Overview, Provider::Groq)
+            .await;
+        assert_eq!(serde_json::to_value(recap.unwrap()).unwrap(), good);
+        let sent = received.recv().unwrap();
+        assert!(sent.contains("Sells tea."), "{sent}");
+        assert!(!sent.contains("sentinel") && !sent.contains("Unticked fact"));
+
+        // The yes ends with the analysis, with another folder, and with a backup.
+        let agreed = || async { library.projects().await.unwrap()[0].files_online };
+        library.forget_analysis(id).await.unwrap();
+        assert!(!agreed().await);
+        library.set_files_online(id, true).await.unwrap();
+        let file = dir.path().join("backup.json");
+        library.export_backup(&file).await.unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"files_online\": 0"));
+        let forged = text.replace("\"files_online\": 0", "\"files_online\": 1");
+        std::fs::write(&file, forged).unwrap();
+        let moved = folder(&dir, "Moved");
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(moved.to_str().unwrap())
+            .bind(id)
+            .execute(&library.db)
+            .await
+            .unwrap();
+        assert!(!agreed().await);
+        library.restore_backup(&file, true).await.unwrap();
+        assert!(!agreed().await);
     }
 
     /// Opt-in check against the real local Ollama: `cargo test real_ollama -- --ignored --nocapture`.

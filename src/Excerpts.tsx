@@ -190,7 +190,8 @@ export function Excerpts({ projectId, root, sources, onRemembered }: Props) {
           the names of the other readable files, to tell you about new ones. It never keeps the excerpts, and it
           replaces what was remembered from files before. From then on, opening this panel checks if those files
           changed, and Refresh reads the changed ones again. Catch me up can open the kept excerpts again to show
-          them. Only if you generate a recap do the ones you tick go to a model, on this computer. You can forget
+          them. Only if you generate a recap do the ones you tick go to the model chosen in
+          Settings. If that is Groq, online, UnFold asks you for this project first. You can forget
           all of it at any time.
         </small>
         {problem && <p role="alert">{problem}</p>}

@@ -339,11 +339,19 @@ impl Library {
     }
 
     /// Removes everything taken from files. What the user said, notes and launch settings stay.
+    /// Also takes back the agreement to send files online.
     pub async fn forget_analysis(&self, project_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM analyses WHERE project_id = ?")
-            .bind(project_id)
-            .execute(&self.db)
-            .await?;
+        let mut tx = self.db.begin().await?;
+        for query in [
+            "DELETE FROM analyses WHERE project_id = ?",
+            "UPDATE projects SET files_online = 0 WHERE id = ?",
+        ] {
+            sqlx::query(query)
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 

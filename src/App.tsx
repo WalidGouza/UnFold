@@ -308,6 +308,12 @@ export function App() {
         types.length ? "Project type saved" : "Project type removed",
         id,
       ),
+    onFilesOnline: ({ id }, on) =>
+      saveThenReload(
+        () => api.setFilesOnline(id, on),
+        on ? "Ticked files and facts can go to Groq" : "Files and facts stay on this computer",
+        id,
+      ),
     onRememberGit: ({ id }, on) =>
       saveThenReload(
         () => api.setGitSnapshots(id, on),

@@ -25,6 +25,8 @@ export type Project = {
   trackChanges: boolean;
   /** The user agreed to read the Git state at each checkpoint. */
   gitSnapshots: boolean;
+  /** The user agreed that ticked file excerpts and project facts can go to Groq. */
+  filesOnline: boolean;
   /** What the user says it is. Empty without a correction. */
   types: ProjectType[];
   lastActivityAt: number;
@@ -349,6 +351,7 @@ export const api = {
   getSetup: (projectId: number) => invoke<Setup>("get_setup", { projectId }),
   setTracking: (projectId: number, on: boolean) => invoke<void>("set_tracking", { projectId, on }),
   /** Turning it off forgets the project's saved Git states. */
+  setFilesOnline: (projectId: number, on: boolean) => invoke<void>("set_files_online", { projectId, on }),
   setGitSnapshots: (projectId: number, on: boolean) => invoke<void>("set_git_snapshots", { projectId, on }),
   /** Reads the repository only. Never moves the baseline. */
   sinceCheckpoint: (projectId: number, checkpointId: number) => invoke<Since>("since_checkpoint", { projectId, checkpointId }),

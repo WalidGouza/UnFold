@@ -42,6 +42,7 @@ const storefront: Project = {
   archived: false,
   trackChanges: false,
   gitSnapshots: false,
+  filesOnline: false,
   types: [],
   lastActivityAt: Date.now(),
   pin: null,
@@ -1777,11 +1778,14 @@ test("A03: a commit about the saved step is offered for review, and a late answe
   expect([...calls("save_checkpoint"), ...calls("resume_project")]).toEqual([]);
 });
 
-test("A01: file excerpts are never offered to Groq", async () => {
+test("Groq gets ticked files and facts only after a yes for the project", async () => {
   commands.get_settings = () => ({ ...defaultSettings, aiRecap: true, aiProvider: "groq" });
   commands.project_memory = approvedMemory;
   commands.project_overview = () => described;
   commands.catch_me_up = () => [{ text: "Database connected.", sources: [1] }];
+  let online = false;
+  commands.list_projects = () => [{ ...storefront, filesOnline: online }];
+  commands.set_files_online = ({ on }) => void (online = on);
   render(<App />);
   await openWorkspace();
   await userEvent.click(screen.getByRole("button", { name: "Catch me up" }));
@@ -1792,6 +1796,24 @@ test("A01: file excerpts are never offered to Groq", async () => {
   await userEvent.click(panel.getByText("Generate recap"));
   await panel.findByRole("region", { name: "Generated recap" });
   expect(calls("catch_me_up")[0][1].selection).toMatchObject({ files: [], facts: [], revision: null });
+
+  await userEvent.click(panel.getByRole("button", { name: "Allow for this project" }));
+  await panel.findByText(/File excerpts sent to .* on Groq, online/);
+  // Saying yes sends nothing by itself.
+  expect(calls("catch_me_up")).toHaveLength(1);
+  await userEvent.click(panel.getByRole("checkbox", { name: /README.md · lines 4–7/ }));
+  await userEvent.click(panel.getByText("Generate recap"));
+  await panel.findByRole("region", { name: "Generated recap" });
+  expect(calls("catch_me_up")[1][1].selection.files).toEqual([
+    { path: "README.md", place: "lines 1–3" },
+    { path: "docs/draft.md", place: "lines 1–2" },
+  ]);
+  await userEvent.click(panel.getByRole("button", { name: "Keep them on this computer" }));
+  await panel.findByText(/aren’t sent to Groq/);
+  expect(calls("set_files_online").map(([, args]) => args)).toEqual([
+    { projectId: 1, on: true },
+    { projectId: 1, on: false },
+  ]);
 });
 
 test("M6.5: no repository panel or status scan for an ordinary project", async () => {

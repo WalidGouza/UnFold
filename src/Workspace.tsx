@@ -278,7 +278,8 @@ export function Workspace(props: Props) {
 
       {brief && (props.model || brief.overview) && !project.archived && (loaded ? (
         <Briefing key={JSON.stringify([project.rootPath, props.provider, props.model, brief.selected, brief.overview])}
-          selected={brief.selected} overview={brief.overview} root={project.rootPath} types={project.types} onUnderstand={showListing} projectId={project.id} checkpoints={checkpoints}
+          selected={brief.selected} overview={brief.overview} root={project.rootPath} types={project.types} onUnderstand={showListing}
+          filesOnline={project.filesOnline} onFilesOnline={(on) => actions.onFilesOnline(project, on)} projectId={project.id} checkpoints={checkpoints}
           provider={props.provider} model={props.model} onClose={closeBrief} working={working} />
       ) : <p role="status">Loading checkpoints…</p>)}
 
