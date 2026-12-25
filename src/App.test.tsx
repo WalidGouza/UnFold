@@ -2629,3 +2629,65 @@ test("R01, R03: a search shows dated evidence, what it left out, and nothing fro
   await userEvent.click(screen.getByRole("button", { name: "Stop using README.md" }));
   await waitFor(() => expect(screen.queryByRole("list", { name: "Evidence found" })).toBeNull());
 });
+
+test("R04: an answer uses only the evidence on screen, says who says what, and admits a gap", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true, aiProvider: "groq" });
+  commands.project_memory = () => ({ facts: [], analysis: null });
+  const piece = { path: "", title: "", place: "", at: null, past: false, why: "Matches your words" };
+  commands.find_evidence = (args) => ({
+    evidence: [
+      { ...piece, key: "note-1", kind: "note", text: "The port moved to 5000", at: 1 },
+      { ...piece, key: "passage-3", kind: "passage", path: "README.md", text: "The port is 4000" },
+    ],
+    gaps: [], omitted: 0, used: 40, limit: 8000, files: 1, passages: 4, checkedAt: 1, skipped: [], stamp: `stamp of ${args!.text}`,
+  });
+  commands.answer_question = () => ({
+    claims: [
+      { basis: "said", text: "The port is <b>5000</b>.", evidence: ["note-1"] },
+      { basis: "interpretation", text: "README.md may be old.", evidence: ["note-1", "passage-3"] },
+    ],
+    complete: "partly", unknown: [], withheld: 1, kept: 1,
+  });
+  render(<App />);
+  await openWorkspace();
+  await openKnowledge();
+  const panel = within(await screen.findByRole("search", { name: "This project" }));
+  const box = panel.getByRole("searchbox", { name: "Search this project" });
+  await userEvent.type(box, "port{Enter}");
+  const part = within(await panel.findByRole("region", { name: "Answer" }));
+  // Searching asks no model, and where the text would go is said first.
+  expect(calls("answer_question")).toEqual([]);
+  part.getByText(/to Groq, online. Files, facts and uncommitted file names stay here/);
+
+  await userEvent.click(part.getByRole("button", { name: "Answer from this" }));
+  const said = within(await part.findByRole("list", { name: "Answer sentences" })).getAllByRole("listitem");
+  expect(said[0].textContent).toMatch(/^You saidThe port is <b>5000<\/b>\.From: Note · [^;]*$/);
+  expect(said[1].textContent).toMatch(/^Interpretation.*From: Note · .*; File · README\.md$/);
+  part.getByText("What UnFold found answers only part of this.");
+  part.getByText(/1 sentence was left out, because nothing that was sent supports it\. 1 result wasn’t sent to Groq/);
+  part.getByText(/not that they say this/);
+  expect(calls("answer_question")).toEqual([
+    ["answer_question", { projectId: 1, root: storefront.rootPath, text: "port", scope: { records: true, files: null }, stamp: "stamp of port", provider: "groq" }],
+  ]);
+
+  // A decision nobody saved.
+  commands.answer_question = () => ({ claims: [], complete: "no", unknown: ["Redis"], withheld: 0, kept: 0 });
+  await userEvent.click(part.getByRole("button", { name: "Answer again" }));
+  await part.findByText("What UnFold found doesn’t answer this.");
+  part.getByText("Nothing it was given mentions “Redis”.");
+  expect(part.queryByRole("list")).toBeNull();
+
+  // Stopped, and a late answer to an earlier question never shows up under the next one.
+  let late = (_: unknown) => {};
+  commands.answer_question = () => new Promise((resolve) => (late = resolve));
+  await userEvent.click(part.getByRole("button", { name: "Answer again" }));
+  await userEvent.click(part.getByRole("button", { name: "Stop" }));
+  part.getByText("You stopped the answer.");
+  expect(calls("stop_recap")).toHaveLength(1);
+  await userEvent.click(part.getByRole("button", { name: "Answer from this" }));
+  await userEvent.type(box, "s{Enter}");
+  await panel.findByText(/Best matches for “ports”/);
+  expect(calls("stop_recap")).toHaveLength(2);
+  await act(async () => late({ claims: [{ basis: "said", text: "Late.", evidence: ["note-1"] }], complete: "yes", unknown: [], withheld: 0, kept: 0 }));
+  expect(screen.queryByText("Late.")).toBeNull();
+});

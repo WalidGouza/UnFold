@@ -320,6 +320,7 @@ export function Workspace(props: Props) {
             shown={view === "knowledge"}
             analysis={project.analysis}
             latest={latestId}
+            writer={model ? { provider: props.provider, model, filesOnline: project.filesOnline } : null}
             onAnalysis={(on) => actions.onAnalysis(project, on)}
             types={project.types}
             onTypes={(types) => actions.onTypes(project, types)}

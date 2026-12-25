@@ -665,3 +665,6 @@ form textarea.handoff {font:13px/1.55 ui-monospace,Consolas,monospace;letter-spa
 .passages .git-items li {display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
 .passages .git-items small {overflow-wrap:anywhere}
 .passages .checklist {max-height:220px;overflow:auto;padding:4px}
+.passages .answer {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px;border:1px solid var(--line);border-radius:16px}
+.passages .answer > button {justify-self:start}
+.passages .answer [role=status]:empty {display:none}

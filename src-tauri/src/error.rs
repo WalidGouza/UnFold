@@ -30,6 +30,8 @@ pub enum AppError {
     Duplicate { id: i64, name: String },
     #[error("{0} Your selected notes are shown instead.")]
     Recap(String),
+    #[error("{0} What UnFold found is still shown.")]
+    Answer(String),
     #[error("Stopped.")]
     Cancelled,
     #[error("{0}")]
@@ -59,6 +61,7 @@ impl Serialize for AppError {
             AppError::FolderMissing(_) => json!({ "kind": "folderMissing", "message": message }),
             AppError::TargetMissing(_) => json!({ "kind": "targetMissing", "message": message }),
             AppError::Recap(_) => json!({ "kind": "recap", "message": message }),
+            AppError::Answer(_) => json!({ "kind": "answer", "message": message }),
             AppError::Cancelled => json!({ "kind": "cancelled", "message": message }),
             AppError::NotFound => json!({ "kind": "notFound", "message": message }),
             AppError::Archived => json!({ "kind": "archived", "message": message }),

@@ -1,6 +1,7 @@
 import { Brain, FileText } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type Fact, type FactKind, type Freshness, type Memory, type RefreshOutcome, type Refreshed, api, toAppError } from "./api";
+import type { Writer } from "./Answer";
 import { EvidenceSearch } from "./EvidenceSearch";
 import { Field, Time } from "./ui";
 
@@ -40,13 +41,14 @@ type Props = {
   analysis: boolean;
   /** The latest checkpoint. */
   latest?: number;
+  writer: Writer | null;
   onOverview: () => void;
   /** Shown with what the user said. */
   children: ReactNode;
 };
 
 /** What the user said, and what the remembered files say. Shown apart, because either can be wrong. */
-export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, latest, onOverview, children }: Props) {
+export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, latest, writer, onOverview, children }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const files = useRef<HTMLHeadingElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
@@ -278,6 +280,7 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
             root={root}
             files={analysis?.sources.map(({ path }) => path) ?? []}
             revision={JSON.stringify([analysis?.observedAt, facts, latest])}
+            writer={writer}
             disabled={saving || refreshing}
           />
         </div>

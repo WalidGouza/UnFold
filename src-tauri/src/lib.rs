@@ -1,3 +1,4 @@
+mod answer;
 mod changes;
 mod error;
 mod extract;
@@ -23,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use answer::Answer;
 use error::Result;
 use extract::{Document, Level};
 use identify::Manifest;
@@ -181,6 +183,22 @@ async fn find_evidence(
     scope: Scope,
 ) -> Result<Gathered> {
     library.find_evidence(project_id, &root, &text, scope).await
+}
+
+/// `stamp` is of the evidence on screen: anything else is refused, not sent.
+#[tauri::command]
+async fn answer_question(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    text: String,
+    scope: Scope,
+    stamp: String,
+    provider: settings::Provider,
+) -> Result<Answer> {
+    library
+        .answer(project_id, &root, &text, scope, &stamp, provider)
+        .await
 }
 
 #[tauri::command]
@@ -774,6 +792,7 @@ pub fn run() {
             check_sources,
             project_overview,
             find_evidence,
+            answer_question,
             remember_analysis,
             refresh_analysis,
             forget_analysis,

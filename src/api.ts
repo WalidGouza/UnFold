@@ -289,6 +289,23 @@ export type Gathered = {
   passages: number;
   skipped: Overview["skipped"];
   checkedAt: number;
+  /** Of the evidence, to ask for an answer from exactly that. */
+  stamp: string;
+};
+/** Sentences whose sources were all sent. Nobody checked that the sources say it. */
+export type Answered = {
+  claims: {
+    basis: "said" | "observed" | "both" | "interpretation" | "recommendation";
+    text: string;
+    /** Keys of the evidence. */
+    evidence: string[];
+  }[];
+  complete: "yes" | "partly" | "no";
+  /** Names and other words of the question that nothing it was given mentions. */
+  unknown: string[];
+  withheld: number;
+  /** Left out of what went to Groq. */
+  kept: number;
 };
 /** Narrows where to look. Without `files`, every approved one. */
 export type Scope = { records: boolean; files: string[] | null };
@@ -341,6 +358,7 @@ export type AppError =
         | "launch"
         | "storage"
         | "recap"
+        | "answer"
         | "cancelled"
         | "unknown";
       message: string;
@@ -476,6 +494,9 @@ export const api = {
   /** Reads the approved files that are new or changed first. `stopListing` stops it. */
   findEvidence: (projectId: number, root: string, text: string, scope: Scope) =>
     invoke<Gathered>("find_evidence", { projectId, root, text, scope }),
+  /** Asks the model that `provider` names. `stopRecap` stops it. */
+  answer: (projectId: number, root: string, text: string, scope: Scope, stamp: string, provider: Provider) =>
+    invoke<Answered>("answer_question", { projectId, root, text, scope, stamp, provider }),
   revokeSource: (projectId: number, path: string) => invoke<void>("revoke_source", { projectId, path }),
   forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
   addFact: (projectId: number, kind: FactKind, about: string, text: string) =>

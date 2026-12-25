@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Gathered, type Piece, api, toAppError } from "./api";
+import { Answer, type Writer, kinds } from "./Answer";
+import { type Gathered, type Scope, api, toAppError } from "./api";
 import { Field, Time } from "./ui";
 
 type Props = {
@@ -9,29 +10,20 @@ type Props = {
   files: string[];
   /** Another one means other approvals, facts or notes, so earlier results are dropped. */
   revision: string;
+  /** Writes answers. Nothing while AI is off. */
+  writer: Writer | null;
   disabled: boolean;
 };
 
-const kinds: Record<Piece["kind"], string> = {
-  nextStep: "Next step",
-  note: "Note",
-  decision: "Decision",
-  fact: "You said",
-  status: "Status",
-  changes: "Working folder",
-  commit: "Commit",
-  claim: "File",
-  passage: "File",
-};
 /** Stands for notes, facts and Git in the list of places. No file has an empty path. */
 const RECORDS = "";
 
 /** Finds what can answer a question, on this computer and without a model. */
-export function EvidenceSearch({ projectId, root, files, revision, disabled }: Props) {
+export function EvidenceSearch({ projectId, root, files, revision, writer, disabled }: Props) {
   const [text, setText] = useState("");
   /** Places the user doesn't want to look in. */
   const [without, setWithout] = useState(() => new Set<string>());
-  const [found, setFound] = useState<(Gathered & { asked: string }) | null>(null);
+  const [found, setFound] = useState<(Gathered & { asked: string; scope: Scope }) | null>(null);
   const [searching, setSearching] = useState(false);
   const [problem, setProblem] = useState("");
   /** Only the latest answer counts. */
@@ -64,7 +56,7 @@ export function EvidenceSearch({ projectId, root, files, revision, disabled }: P
       const scope = { records, files: chosen.length === files.length ? null : chosen };
       const answer = await api.findEvidence(projectId, root, text, scope);
       if (run.current !== mine) return;
-      setFound({ ...answer, asked: text.trim() });
+      setFound({ ...answer, asked: text.trim(), scope });
     } catch (error) {
       if (run.current !== mine) return;
       const { kind, message } = toAppError(error);
@@ -162,6 +154,17 @@ export function EvidenceSearch({ projectId, root, files, revision, disabled }: P
       )}
       {found && found.evidence.length > 0 && (
         <>
+          {/* Not for normal use before its quality was measured. */}
+          {import.meta.env.DEV && writer && (
+            <Answer
+              key={JSON.stringify([found.stamp, found.checkedAt, writer])}
+              projectId={projectId}
+              root={root}
+              found={found}
+              writer={writer}
+              disabled={disabled || searching}
+            />
+          )}
           <ul className="git-items" aria-label="Evidence found" tabIndex={0}>
             {found.evidence.map((piece) => (
               <li key={piece.key}>

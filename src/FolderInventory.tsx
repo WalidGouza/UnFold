@@ -1,6 +1,7 @@
 import { File, Folder, FolderSearch, Link2, Lock } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Excerpts } from "./Excerpts";
+import type { Writer } from "./Answer";
 import { ProjectMemory } from "./ProjectMemory";
 import { Correction, ProjectIdentity } from "./ProjectType";
 import { type Inventory, type ProjectType, api, toAppError } from "./api";
@@ -21,6 +22,7 @@ type Props = {
   analysis: boolean;
   /** The latest checkpoint. */
   latest?: number;
+  writer: Writer | null;
   onAnalysis: (on: boolean) => void;
   onOverview: () => void;
   onLeave: () => void;
@@ -31,7 +33,7 @@ type Props = {
  * shows what was found and why. The list lives here only, so closing the project forgets it.
  * Mounted per project and folder.
  */
-export function FolderInventory({ projectId, root, types, onTypes, shown: inFront, analysis, latest, onAnalysis, onOverview, onLeave }: Props) {
+export function FolderInventory({ projectId, root, types, onTypes, shown: inFront, analysis, latest, writer, onAnalysis, onOverview, onLeave }: Props) {
   const panel = useRef<HTMLElement>(null);
   const [scope, setScope] = useState("");
   const [count, setCount] = useState<number | null>(null);
@@ -106,7 +108,7 @@ export function FolderInventory({ projectId, root, types, onTypes, shown: inFron
         }
       }}
     >
-      <ProjectMemory projectId={projectId} root={root} revision={remembered} shown={inFront} analysis={analysis} latest={latest} onOverview={onOverview}>
+      <ProjectMemory projectId={projectId} root={root} revision={remembered} shown={inFront} analysis={analysis} latest={latest} writer={writer} onOverview={onOverview}>
         <Correction types={types} onSave={onTypes} />
       </ProjectMemory>
 

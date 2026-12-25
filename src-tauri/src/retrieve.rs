@@ -4,7 +4,11 @@
 //!
 //! Every piece says where it comes from and why it was chosen. What couldn't be used is said too.
 
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::HashSet,
+    fmt::Write,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +84,8 @@ pub struct Gathered {
     pub passages: i64,
     pub skipped: Vec<Skipped>,
     pub checked_at: i64,
+    /// Of what is shown, to ask for an answer from exactly that.
+    pub stamp: String,
 }
 
 /// Where the user wants to look. It can only narrow what they approved.
@@ -241,6 +247,11 @@ fn understand(text: &str) -> Question {
         question.words = text.into();
     }
     question
+}
+
+/// What the question is about, without the words that only make it a question.
+pub(crate) fn subject(text: &str) -> String {
+    understand(text).words
 }
 
 fn cut(text: &str) -> String {
@@ -497,7 +508,12 @@ impl Library {
         if self.analysis_root(project_id).await? != shown {
             return Err(AppError::Invalid(MOVED));
         }
+        let mut stamp = DefaultHasher::new();
+        for piece in &chosen.evidence {
+            (&piece.key, &piece.body, &piece.path, &piece.title).hash(&mut stamp);
+        }
         Ok(Gathered {
+            stamp: stamp.finish().to_string(),
             evidence: chosen.evidence,
             gaps,
             omitted: chosen.omitted,
@@ -696,7 +712,7 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{fs, path::Path};
 
     use tempfile::TempDir;
@@ -712,12 +728,12 @@ mod tests {
         repository::tests::git,
     };
 
-    const ALL: Scope = Scope {
+    pub(crate) const ALL: Scope = Scope {
         records: true,
         files: None,
     };
 
-    async fn project(
+    pub(crate) async fn project(
         dir: &TempDir,
         library: &Library,
         name: &str,
@@ -732,7 +748,7 @@ mod tests {
         (id, root, shown)
     }
 
-    async fn save(
+    pub(crate) async fn save(
         library: &Library,
         id: i64,
         note: &str,
@@ -753,7 +769,7 @@ mod tests {
         .unwrap();
     }
 
-    fn write(root: &Path, path: &str, text: &str) {
+    pub(crate) fn write(root: &Path, path: &str, text: &str) {
         let file = root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
