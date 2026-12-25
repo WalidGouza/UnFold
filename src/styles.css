@@ -657,3 +657,7 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 .suggest-list:not(:has(*)) {display:none}
 .suggest [role=status]:empty {display:none}
 form textarea.handoff {font:13px/1.55 ui-monospace,Consolas,monospace;letter-spacing:0}
+.passages {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.passages form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
+.passages .git-items {max-height:420px}
+.passages .git-items p {margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}

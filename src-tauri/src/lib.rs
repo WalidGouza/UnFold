@@ -7,6 +7,7 @@ mod launch;
 mod library;
 mod memory;
 mod overview;
+mod passages;
 mod platform;
 mod recap;
 mod refresh;
@@ -29,6 +30,7 @@ use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use memory::{Approved, FactKind, Freshness, Memory};
 use overview::Overview;
+use passages::Found;
 use recap::{GitHistory, Statement};
 use refresh::Refreshed;
 use settings::{BackupSummary, Settings};
@@ -166,6 +168,17 @@ async fn project_overview(
     root: String,
 ) -> Result<Option<Overview>> {
     library.project_overview(project_id, &root).await
+}
+
+/// Looks for words in the approved excerpts, on this computer and without a model.
+#[tauri::command]
+async fn search_passages(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    text: String,
+) -> Result<Found> {
+    library.search_passages(project_id, &root, &text).await
 }
 
 #[tauri::command]
@@ -758,6 +771,7 @@ pub fn run() {
             project_memory,
             check_sources,
             project_overview,
+            search_passages,
             remember_analysis,
             refresh_analysis,
             forget_analysis,

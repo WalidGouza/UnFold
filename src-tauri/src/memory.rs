@@ -338,6 +338,7 @@ impl Library {
             insert_claims(&mut tx, source, claims).await?;
         }
         tx.commit().await?;
+        self.clear_index();
         Ok(())
     }
 
@@ -355,6 +356,7 @@ impl Library {
                 .await?;
         }
         tx.commit().await?;
+        self.clear_index();
         Ok(())
     }
 
@@ -384,6 +386,7 @@ impl Library {
         if !on {
             self.stop_inventory();
             self.stop_recap();
+            self.clear_index();
         }
         Ok(())
     }
@@ -413,6 +416,7 @@ impl Library {
         tx.commit().await?;
         self.stop_inventory();
         self.stop_recap();
+        self.clear_index();
         Ok(())
     }
 

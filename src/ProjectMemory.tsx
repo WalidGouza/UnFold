@@ -1,6 +1,7 @@
 import { Brain, FileText } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type Fact, type FactKind, type Freshness, type Memory, type RefreshOutcome, type Refreshed, api, toAppError } from "./api";
+import { PassageSearch } from "./PassageSearch";
 import { Field, Time } from "./ui";
 
 export function factLabel({ kind, about }: { kind: FactKind; about: string }) {
@@ -258,6 +259,7 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
               </li>
             ))}
           </ul>
+          <PassageSearch projectId={projectId} root={root} revision={analysis.observedAt} disabled={saving || refreshing} />
           <small>
             Forgetting removes these files and what they say. What you said stays until you remove it yourself. Your
             notes, launch settings and files aren’t touched.

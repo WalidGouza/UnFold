@@ -264,6 +264,10 @@ export type Overview = {
   skipped: { path: string; why: string }[];
   excerpts: Point[];
 };
+/** An approved passage with the words looked for, each between U+0001 and U+0002. */
+export type Passage = { id: number; path: string; title: string; place: string; text: string };
+/** The best match first. `skipped` files weren't searched. */
+export type PassagesFound = { hits: Passage[]; files: number; passages: number; skipped: Overview["skipped"]; checkedAt: number };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -445,6 +449,9 @@ export const api = {
   refreshAnalysis: (projectId: number, root: string, verify: boolean) =>
     invoke<Refreshed>("refresh_analysis", { projectId, root, verify }),
   /** Takes back the approval of one file. */
+  /** Reads the approved files that are new or changed first. `stopListing` stops it. */
+  searchPassages: (projectId: number, root: string, text: string) =>
+    invoke<PassagesFound>("search_passages", { projectId, root, text }),
   revokeSource: (projectId: number, path: string) => invoke<void>("revoke_source", { projectId, path }),
   forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
   addFact: (projectId: number, kind: FactKind, about: string, text: string) =>

@@ -308,6 +308,7 @@ impl Library {
         }
         if apply {
             tx.commit().await?;
+            self.clear_index();
         }
         Ok(summary)
     }

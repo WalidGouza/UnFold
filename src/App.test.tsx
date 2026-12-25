@@ -2561,3 +2561,50 @@ test("M8-B: a source revoked before export blocks it, and rebuilding drops it", 
   expect(screen.queryByRole("dialog", { name: "Copy for Agent" })).toBeNull();
   expect(write).not.toHaveBeenCalled();
 });
+
+test("R01: a search shows dated passages, what it left out, and nothing from a revoked file", async () => {
+  const file = (path: string) => ({ path, places: ["lines 1–3"], readAt: 1 });
+  const memory = {
+    facts: [],
+    analysis: { level: "standard", observedAt: 7, outdated: false, sources: [file("README.md"), file("docs/draft.md")], claims: [] },
+  };
+  commands.project_memory = () => structuredClone(memory);
+  commands.check_sources = () => [["README.md", "current"], ["docs/draft.md", "changed"]];
+  commands.revoke_source = () => {
+    memory.analysis.sources.shift();
+    memory.analysis.observedAt = 8;
+  };
+  commands.search_passages = () => ({
+    hits: [{ id: 3, path: "README.md", title: "Shop", place: "lines 1–3", text: "Sells \u0001tea\u0002 & <b>maps</b>" }],
+    files: 1, passages: 4, checkedAt: 1, skipped: [{ path: "docs/draft.md", why: "It changed since you approved it" }],
+  });
+  render(<App />);
+  await openWorkspace();
+  await openKnowledge();
+  const panel = within(await screen.findByRole("search", { name: "Approved files" }));
+  // Opening the view reads nothing.
+  expect(calls("search_passages")).toEqual([]);
+  const box = panel.getByRole("searchbox", { name: "Search what you approved" });
+  await userEvent.type(box, "tea{Enter}");
+  const hit = within(await panel.findByRole("list", { name: "Passages found" }));
+  expect(hit.getByText("tea").tagName).toBe("MARK");
+  hit.getByText(/& <b>maps<\/b>/);
+  hit.getByText("Shop · lines 1–3");
+  panel.getByText(/Best matches for “tea” in 4 passages of 1 of 2 files · Checked/);
+  panel.getByText("It changed since you approved it.");
+  expect(calls("search_passages")).toEqual([["search_passages", { projectId: 1, root: storefront.rootPath, text: "tea" }]]);
+
+  // Stopped: the earlier results stay with their date, and the late answer is dropped.
+  let answer = (_: unknown) => {};
+  commands.search_passages = () => new Promise((resolve) => (answer = resolve));
+  await userEvent.type(box, " coffee{Enter}");
+  await userEvent.click(panel.getByRole("button", { name: "Stop" }));
+  expect(calls("stop_listing")).toHaveLength(1);
+  expect(document.activeElement).toBe(box);
+  await act(async () => answer({ hits: [], files: 2, passages: 9, checkedAt: 2, skipped: [] }));
+  panel.getByText("You stopped the search.");
+  panel.getByText(/Best matches for “tea” in 4 passages/);
+
+  await userEvent.click(screen.getByRole("button", { name: "Stop using README.md" }));
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull());
+});
