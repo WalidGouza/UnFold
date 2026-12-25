@@ -13,14 +13,13 @@ use std::{
     },
 };
 
-use serde::Serialize;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions, types::Json};
 
 use crate::{
     error::{AppError, Result},
     extract::{DIFF, Level},
     inventory::{Entry, Look, look},
-    library::{Library, now_ms},
+    library::Library,
     overview::{Approved, Part, Skipped, heading, read_approved},
 };
 
@@ -37,19 +36,23 @@ CREATE TABLE passages (
     path  TEXT NOT NULL REFERENCES sources (path) ON DELETE CASCADE,
     title TEXT NOT NULL,
     place TEXT NOT NULL,
-    text  TEXT NOT NULL
+    text  TEXT NOT NULL,
+    names TEXT NOT NULL -- the words inside names, as in `verify Token` for `verifyToken`
 );
 CREATE INDEX passages_path ON passages (path);
 CREATE VIRTUAL TABLE words USING fts5 (
-    path, title, text, content = 'passages', content_rowid = 'id',
-    tokenize = 'unicode61 remove_diacritics 2'
+    path, title, text, names, content = 'passages', content_rowid = 'id',
+    tokenize = 'porter unicode61 remove_diacritics 2'
 );
+-- What the user saved, only while one question is ranked.
+CREATE VIRTUAL TABLE records USING fts5 (text, tokenize = 'porter unicode61 remove_diacritics 2');
 CREATE TRIGGER passages_in AFTER INSERT ON passages BEGIN
-    INSERT INTO words (rowid, path, title, text) VALUES (new.id, new.path, new.title, new.text);
+    INSERT INTO words (rowid, path, title, text, names)
+    VALUES (new.id, new.path, new.title, new.text, new.names);
 END;
 CREATE TRIGGER passages_out AFTER DELETE ON passages BEGIN
-    INSERT INTO words (words, rowid, path, title, text)
-    VALUES ('delete', old.id, old.path, old.title, old.text);
+    INSERT INTO words (words, rowid, path, title, text, names)
+    VALUES ('delete', old.id, old.path, old.title, old.text, old.names);
 END;
 "#;
 
@@ -59,7 +62,7 @@ pub struct Index {
     db: SqliteConnection,
 }
 
-#[derive(Debug, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, PartialEq, sqlx::FromRow)]
 pub struct Passage {
     pub id: i64,
     pub path: String,
@@ -68,10 +71,11 @@ pub struct Passage {
     pub place: String,
     /// The part that matches. Each found word is between U+0001 and U+0002.
     pub text: String,
+    /// The whole passage.
+    pub body: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default)]
 pub struct Found {
     /// The best match first.
     pub hits: Vec<Passage>,
@@ -79,8 +83,8 @@ pub struct Found {
     pub passages: i64,
     /// Approved files that weren't searched.
     pub skipped: Vec<Skipped>,
-    /// When the files were compared with their approved versions.
-    pub checked_at: i64,
+    /// The approvals it was made with.
+    pub revision: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -146,6 +150,57 @@ fn split(part: &Part) -> Vec<(String, String)> {
     chunks.into_iter().map(placed).collect()
 }
 
+/// The words that make up names like `verifyToken` or `HTTPServer`, so a question can use them.
+fn names(text: &str) -> String {
+    let mut all = String::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let letters: Vec<char> = word.chars().collect();
+        let mut parts = String::new();
+        for (index, letter) in letters.iter().enumerate() {
+            let after_small = index > 0 && letters[index - 1].is_lowercase();
+            let before_small =
+                index > 0 && letters.get(index + 1).is_some_and(|c| c.is_lowercase());
+            if letter.is_uppercase() && (after_small || before_small) {
+                parts.push(' ');
+            }
+            parts.push(*letter);
+        }
+        if parts.contains(' ') {
+            all += &parts;
+            all.push(' ');
+        }
+    }
+    all
+}
+
+/// Which of these texts hold words of the question, the best first, with the matching part.
+pub(crate) async fn rank(
+    project_id: i64,
+    texts: &[&str],
+    question: &str,
+) -> Result<Vec<(usize, String)>> {
+    let Some(query) = query(question) else {
+        return Ok(Vec::new());
+    };
+    let mut index = Index::new(project_id).await?;
+    sqlx::query("INSERT INTO records (rowid, text) SELECT key, value FROM json_each(?)")
+        .bind(Json(texts))
+        .execute(&mut index.db)
+        .await?;
+    let ranked: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT rowid, snippet(records, 0, char(1), char(2), '…', 48) FROM records
+         WHERE records MATCH ? ORDER BY rank, rowid LIMIT ?",
+    )
+    .bind(query)
+    .bind(MOST_HITS)
+    .fetch_all(&mut index.db)
+    .await?;
+    Ok(ranked
+        .into_iter()
+        .map(|(row, text)| (row as usize, text))
+        .collect())
+}
+
 /// The words to look for, as an FTS5 query. Any of them can match, and more of them rank higher.
 /// Quoted, so nothing the user types is an operator.
 fn query(text: &str) -> Option<String> {
@@ -195,12 +250,14 @@ impl Index {
                 let title = heading(&part).map_or(String::new(), |(_, title)| title);
                 for (place, text) in split(&part) {
                     sqlx::query(
-                        "INSERT INTO passages (path, title, place, text) VALUES (?, ?, ?, ?)",
+                        "INSERT INTO passages (path, title, place, text, names)
+                         VALUES (?, ?, ?, ?, ?)",
                     )
                     .bind(&path)
                     .bind(&title)
                     .bind(place)
-                    .bind(text)
+                    .bind(&text)
+                    .bind(names(&format!("{path} {text}")))
                     .execute(&mut *tx)
                     .await?;
                 }
@@ -213,14 +270,16 @@ impl Index {
         Ok(staged.skipped)
     }
 
-    async fn find(&mut self, query: &str) -> Result<Vec<Passage>> {
+    async fn find(&mut self, query: &str, only: Option<&[String]>) -> Result<Vec<Passage>> {
         Ok(sqlx::query_as(
             "SELECT p.id, p.path, p.title, p.place,
-                    snippet(words, 2, char(1), char(2), '…', 48) AS text
+                    snippet(words, 2, char(1), char(2), '…', 48) AS text, p.text AS body
              FROM words JOIN passages p ON p.id = words.rowid
-             WHERE words MATCH ? ORDER BY words.rank, p.id LIMIT ?",
+             WHERE words MATCH ?1 AND (?2 IS NULL OR p.path IN (SELECT value FROM json_each(?2)))
+             ORDER BY words.rank, p.id LIMIT ?3",
         )
         .bind(query)
+        .bind(only.map(Json))
         .bind(MOST_HITS)
         .fetch_all(&mut self.db)
         .await?)
@@ -230,22 +289,31 @@ impl Index {
 impl Library {
     /// Looks for words in the approved excerpts of one project. Reads only files that are new to
     /// the index or whose size or date changed.
-    pub async fn search_passages(&self, project_id: i64, shown: &str, text: &str) -> Result<Found> {
-        let query = query(text).ok_or(AppError::Invalid("Write a word to look for."))?;
+    /// Without a word to look for it finds nothing, and still says which files can't be used.
+    /// `only` narrows the results to these files.
+    pub(crate) async fn search_passages(
+        &self,
+        project_id: i64,
+        shown: &str,
+        text: &str,
+        only: Option<&[String]>,
+    ) -> Result<Found> {
+        let query = query(text);
         let files = self.listed(project_id, shown).await?;
         let revision = files.first().map(|file| file.observed_at);
-        if revision.is_none() {
+        let Some(asked) = revision else {
             return Err(AppError::Invalid(
                 "There is nothing to search. Approve a file first.",
             ));
-        }
+        };
         // Taken out while it changes, so nothing waits for a slow file. Another search builds its own.
         let ready = self.index.lock().expect("no panic while held").take();
         let mut index = match ready {
             Some(index) if index.project_id == project_id => index,
             _ => Index::new(project_id).await?,
         };
-        let found = self.search_in(&mut index, shown, files, &query).await;
+        let found = self.search_in(&mut index, shown, files, query.as_deref(), only);
+        let found = found.await;
         *self.index.lock().expect("no panic while held") = Some(index);
         // An approval can end while its file is read. Asked last, so its text never gets out or stays.
         let now = self.listed(project_id, shown).await;
@@ -253,7 +321,8 @@ impl Library {
         if !same {
             self.clear_index();
         }
-        let found = found?;
+        let mut found = found?;
+        found.revision = asked;
         if !same {
             return Err(AppError::Invalid(
                 "What UnFold remembers changed. Search again.",
@@ -265,6 +334,10 @@ impl Library {
     /// Forgets the text of every passage. The next search reads the approved files again.
     pub(crate) fn clear_index(&self) {
         *self.index.lock().expect("no panic while held") = None;
+    }
+
+    pub(crate) async fn has_approved(&self, project_id: i64, shown: &str) -> Result<bool> {
+        Ok(!self.listed(project_id, shown).await?.is_empty())
     }
 
     async fn listed(&self, project_id: i64, shown: &str) -> Result<Vec<Listed>> {
@@ -286,10 +359,10 @@ impl Library {
         index: &mut Index,
         shown: &str,
         files: Vec<Listed>,
-        query: &str,
+        query: Option<&str>,
+        only: Option<&[String]>,
     ) -> Result<Found> {
         let staged = self.stage_index(index, shown, files).await?;
-        let checked_at = now_ms();
         let skipped = index.publish(staged).await?;
         let (files, passages) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM passages)",
@@ -297,11 +370,14 @@ impl Library {
         .fetch_one(&mut index.db)
         .await?;
         Ok(Found {
-            hits: index.find(query).await?,
+            hits: match query {
+                Some(query) => index.find(query, only).await?,
+                None => Vec::new(),
+            },
             files,
             passages,
             skipped,
-            checked_at,
+            revision: 0,
         })
     }
 
@@ -395,7 +471,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let library = open(&dir, &FakePlatform::default()).await;
         let (id, root, shown) = project(&dir, &library, "Été").await;
-        let search = |text: &'static str| library.search_passages(id, &shown, text);
+        let search = |text: &'static str| library.search_passages(id, &shown, text, None);
         assert!(matches!(search("tea").await, Err(AppError::Invalid(_))));
         let readme = "# Shop\nSells café tea.\n# Rules\nPrices use save_checkpoint.\n";
         fs::write(root.join("README.md"), readme).unwrap();
@@ -441,7 +517,7 @@ mod tests {
                 .len()
                 == 2
         );
-        assert!(matches!(search(" ?! ").await, Err(AppError::Invalid(_))));
+        assert!(search(" ?! ").await.unwrap().hits.is_empty());
 
         // Edited: neither the old text nor the new one, until a refresh.
         fs::write(root.join("notes.md"), "Coffee arrives on Friday now.").unwrap();
@@ -472,7 +548,10 @@ mod tests {
             fs::write(root.join(name), format!("Tea in {name}")).unwrap();
         }
         approve(&library, id, &shown, &["a.md", "b.md"]).await;
-        let before = library.search_passages(id, &shown, "tea").await.unwrap();
+        let before = library
+            .search_passages(id, &shown, "tea", None)
+            .await
+            .unwrap();
         fs::write(root.join("a.md"), "Coffee instead, and longer").unwrap();
         library.refresh_analysis(id, &shown, false).await.unwrap();
 
@@ -485,7 +564,7 @@ mod tests {
             index.publish(staged).await,
             Err(AppError::Cancelled)
         ));
-        assert_eq!(index.find("tea").await.unwrap(), before.hits);
+        assert_eq!(index.find("tea", None).await.unwrap(), before.hits);
     }
 
     #[tokio::test]
@@ -502,14 +581,17 @@ mod tests {
         let empty = || library.index.lock().unwrap().is_none();
 
         // The same file name in two projects.
-        let found = library.search_passages(two, &theirs, "tea").await.unwrap();
+        let found = library
+            .search_passages(two, &theirs, "tea", None)
+            .await
+            .unwrap();
         assert_eq!(found.hits.len(), 1);
         assert!(found.hits[0].text.ends_with("elsewhere"));
         // The folder of another project isn't accepted.
-        let mixed = library.search_passages(one, &theirs, "tea").await;
+        let mixed = library.search_passages(one, &theirs, "tea", None).await;
         assert!(matches!(mixed, Err(AppError::Invalid(_))));
 
-        let search = || library.search_passages(one, &shown, "tea");
+        let search = || library.search_passages(one, &shown, "tea", None);
         assert_eq!(search().await.unwrap().hits.len(), 2);
         library.revoke_source(one, "b.md").await.unwrap();
         assert!(empty());

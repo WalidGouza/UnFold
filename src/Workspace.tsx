@@ -319,6 +319,7 @@ export function Workspace(props: Props) {
             root={project.rootPath}
             shown={view === "knowledge"}
             analysis={project.analysis}
+            latest={latestId}
             onAnalysis={(on) => actions.onAnalysis(project, on)}
             types={project.types}
             onTypes={(types) => actions.onTypes(project, types)}

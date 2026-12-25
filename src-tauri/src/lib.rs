@@ -12,6 +12,7 @@ mod platform;
 mod recap;
 mod refresh;
 mod repository;
+mod retrieve;
 mod search;
 mod settings;
 mod templates;
@@ -30,9 +31,9 @@ use launch::{Command, Item, LastRun, LaunchItem, ProfileForm, Resource, Setup};
 use library::{Category, CategoryEdit, Checkpoint, Library, Pin, Project, ProjectForm, Status};
 use memory::{Approved, FactKind, Freshness, Memory};
 use overview::Overview;
-use passages::Found;
 use recap::{GitHistory, Statement};
 use refresh::Refreshed;
+use retrieve::{Gathered, Scope};
 use settings::{BackupSummary, Settings};
 use std::collections::{BTreeSet, HashMap};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
@@ -170,15 +171,16 @@ async fn project_overview(
     library.project_overview(project_id, &root).await
 }
 
-/// Looks for words in the approved excerpts, on this computer and without a model.
+/// Collects what can answer a question, on this computer and without a model.
 #[tauri::command]
-async fn search_passages(
+async fn find_evidence(
     library: State<'_, Library>,
     project_id: i64,
     root: String,
     text: String,
-) -> Result<Found> {
-    library.search_passages(project_id, &root, &text).await
+    scope: Scope,
+) -> Result<Gathered> {
+    library.find_evidence(project_id, &root, &text, scope).await
 }
 
 #[tauri::command]
@@ -771,7 +773,7 @@ pub fn run() {
             project_memory,
             check_sources,
             project_overview,
-            search_passages,
+            find_evidence,
             remember_analysis,
             refresh_analysis,
             forget_analysis,

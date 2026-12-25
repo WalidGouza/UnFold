@@ -661,3 +661,7 @@ form textarea.handoff {font:13px/1.55 ui-monospace,Consolas,monospace;letter-spa
 .passages form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
 .passages .git-items {max-height:420px}
 .passages .git-items p {margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.passages .gaps {display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.passages .git-items li {display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.passages .git-items small {overflow-wrap:anywhere}
+.passages .checklist {max-height:220px;overflow:auto;padding:4px}

@@ -2562,7 +2562,7 @@ test("M8-B: a source revoked before export blocks it, and rebuilding drops it", 
   expect(write).not.toHaveBeenCalled();
 });
 
-test("R01: a search shows dated passages, what it left out, and nothing from a revoked file", async () => {
+test("R01, R03: a search shows dated evidence, what it left out, and nothing from a revoked file", async () => {
   const file = (path: string) => ({ path, places: ["lines 1–3"], readAt: 1 });
   const memory = {
     facts: [],
@@ -2574,37 +2574,58 @@ test("R01: a search shows dated passages, what it left out, and nothing from a r
     memory.analysis.sources.shift();
     memory.analysis.observedAt = 8;
   };
-  commands.search_passages = () => ({
-    hits: [{ id: 3, path: "README.md", title: "Shop", place: "lines 1–3", text: "Sells \u0001tea\u0002 & <b>maps</b>" }],
-    files: 1, passages: 4, checkedAt: 1, skipped: [{ path: "docs/draft.md", why: "It changed since you approved it" }],
+  const piece = { path: "", title: "", place: "", at: null, past: false, why: "Matches your words" };
+  commands.find_evidence = () => ({
+    evidence: [
+      { ...piece, key: "next-3", kind: "nextStep", text: "", at: 1, why: "Your latest saved next step" },
+      { ...piece, key: "note-1", kind: "note", text: "Old note", at: 1, past: true },
+      { ...piece, key: "passage-3", kind: "passage", path: "README.md", title: "Shop", place: "lines 1–3", text: "Sells \u0001tea\u0002 & <b>maps</b>" },
+    ],
+    gaps: ["No decision was saved in this project."], omitted: 2, used: 1200, limit: 8000, files: 1, passages: 4, checkedAt: 1, skipped: [{ path: "docs/draft.md", why: "It changed since you approved it" }],
   });
   render(<App />);
   await openWorkspace();
   await openKnowledge();
-  const panel = within(await screen.findByRole("search", { name: "Approved files" }));
+  const panel = within(await screen.findByRole("search", { name: "This project" }));
   // Opening the view reads nothing.
-  expect(calls("search_passages")).toEqual([]);
-  const box = panel.getByRole("searchbox", { name: "Search what you approved" });
+  expect(calls("find_evidence")).toEqual([]);
+  const box = panel.getByRole("searchbox", { name: "Search this project" });
   await userEvent.type(box, "tea{Enter}");
-  const hit = within(await panel.findByRole("list", { name: "Passages found" }));
+  const hit = within(await panel.findByRole("list", { name: "Evidence found" }));
   expect(hit.getByText("tea").tagName).toBe("MARK");
   hit.getByText(/& <b>maps<\/b>/);
-  hit.getByText("Shop · lines 1–3");
-  panel.getByText(/Best matches for “tea” in 4 passages of 1 of 2 files · Checked/);
+  hit.getByText(/· Shop · lines 1–3/);
+  // A blank next step says so, and an old note isn't shown as current.
+  hit.getByText("Left blank");
+  expect(hit.getAllByText(/From an earlier checkpoint/)).toHaveLength(1);
+  panel.getByText("No decision was saved in this project.");
+  panel.getByText(/1.200 of at most 8.000 characters. 2 more matches didn’t fit/);
+  panel.getByText(/Best matches for “tea”, also in 4 passages of 1 file · Checked/);
   panel.getByText("It changed since you approved it.");
-  expect(calls("search_passages")).toEqual([["search_passages", { projectId: 1, root: storefront.rootPath, text: "tea" }]]);
+  const asked = { projectId: 1, root: storefront.rootPath, text: "tea" };
+  expect(calls("find_evidence")).toEqual([["find_evidence", { ...asked, scope: { records: true, files: null } }]]);
+  // Only where the user wants to look.
+  await userEvent.click(panel.getByText("Where to look (3 of 3)"));
+  await userEvent.click(panel.getByRole("checkbox", { name: "Notes, facts and Git" }));
+  await userEvent.click(panel.getByRole("checkbox", { name: "docs/draft.md" }));
+  await userEvent.click(panel.getByRole("button", { name: "Search" }));
+  expect(calls("find_evidence")[1][1]).toEqual({ ...asked, scope: { records: false, files: ["README.md"] } });
+  await panel.findByRole("list", { name: "Evidence found" });
+  await userEvent.click(panel.getByRole("checkbox", { name: "README.md" }));
+  expect(panel.getByRole<HTMLButtonElement>("button", { name: "Search" }).disabled).toBe(true);
+  await userEvent.click(panel.getByRole("checkbox", { name: "README.md" }));
 
   // Stopped: the earlier results stay with their date, and the late answer is dropped.
   let answer = (_: unknown) => {};
-  commands.search_passages = () => new Promise((resolve) => (answer = resolve));
+  commands.find_evidence = () => new Promise((resolve) => (answer = resolve));
   await userEvent.type(box, " coffee{Enter}");
   await userEvent.click(panel.getByRole("button", { name: "Stop" }));
   expect(calls("stop_listing")).toHaveLength(1);
   expect(document.activeElement).toBe(box);
-  await act(async () => answer({ hits: [], files: 2, passages: 9, checkedAt: 2, skipped: [] }));
+  await act(async () => answer({ evidence: [], gaps: [], omitted: 0, used: 0, limit: 8000, files: 2, passages: 9, checkedAt: 2, skipped: [] }));
   panel.getByText("You stopped the search.");
-  panel.getByText(/Best matches for “tea” in 4 passages/);
+  panel.getByText(/Best matches for “tea”, also in 4 passages/);
 
   await userEvent.click(screen.getByRole("button", { name: "Stop using README.md" }));
-  await waitFor(() => expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Evidence found" })).toBeNull());
 });
