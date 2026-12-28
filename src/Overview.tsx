@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import type { About } from "./Ask";
 import { factLabel } from "./ProjectMemory";
 import { typeLabel } from "./ProjectType";
 import { type FactKind, type Memory, type Overview, type Point, type ProjectType, api, toAppError } from "./api";
@@ -115,12 +116,13 @@ type Props = {
   onLoaded: (found: Overview | null, facts: Memory["facts"]) => void;
   /** Opens the panel where files are chosen, refreshed and forgotten. */
   onUnderstand: () => void;
+  onAsk?: (about: About) => void;
   /** Goes up when a fact was saved elsewhere in the briefing. */
   revision: number;
 };
 
 /** What the approved files say about the project, by fixed rules. No model has a part in it. */
-export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand, revision }: Props) {
+export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand, onAsk, revision }: Props) {
   const [found, setFound] = useState<Overview | null>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
   const [loading, setLoading] = useState(true);
@@ -179,12 +181,19 @@ export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand
       </div>
     );
   const facts = memory?.facts ?? [];
+  const ask = (text: string, path = "") =>
+    onAsk && (
+      <button aria-label={`Ask about this: ${text}`} onClick={() => onAsk({ text, path })}>
+        Ask about this
+      </button>
+    );
   const said = facts.length > 0 && (
     <Group title="What you said">
       {facts.map((fact) => (
         <li key={fact.id}>
           <small>{factLabel(fact)}</small>
           <p>{fact.text}</p>
+          {ask(fact.text)}
         </li>
       ))}
     </Group>
@@ -220,6 +229,7 @@ export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand
       <li key={i}>
         <p>{code ? <code>{point.text}</code> : point.text}</p>
         <Evidence {...point} excerpts={found.excerpts} />
+        {ask(point.text, point.path)}
       </li>
     ));
 
@@ -244,6 +254,7 @@ export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand
               <p>{item.text}</p>
               <Evidence {...item} excerpts={found.excerpts} />
               <Pin projectId={projectId} item={item} facts={facts} onSaved={reloadFacts} />
+              {ask(item.text, item.path)}
             </li>
           ))}
         </Group>
@@ -256,6 +267,7 @@ export function ProjectOverview({ projectId, root, types, onLoaded, onUnderstand
               <p>{item.text}</p>
               <Evidence {...item} excerpts={found.excerpts} />
               <Pin projectId={projectId} item={item} facts={facts} onSaved={reloadFacts} />
+              {ask(item.text, item.path)}
             </li>
           ))}
         </Group>

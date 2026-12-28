@@ -13,8 +13,10 @@ type Props = {
   /** For a dialog that has nothing to cancel. */
   submitOnly?: boolean;
   errorAction?: ReactNode;
-  /** Must only save: if it throws, the draft stays open and the user can retry. */
-  onSave: () => Promise<void>;
+  /** What saving is called when asked before leaving. */
+  leaveLabel?: string;
+  /** Must only save: if it throws, the draft stays open and the user can retry. `false` keeps it open without an error. */
+  onSave: () => Promise<void | false>;
   onSaved: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -78,7 +80,11 @@ export function FormDialog({ complete = true, ...props }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await props.onSave();
+      if ((await props.onSave()) === false) {
+        setLeaving(null);
+        setBusy(false);
+        return;
+      }
     } catch (error) {
       setError(toAppError(error));
       setLeaving(null);
@@ -132,7 +138,7 @@ export function FormDialog({ complete = true, ...props }: Props) {
               Discard
             </button>
             <button className="primary" disabled={busy || !complete}>
-              Save
+              {props.leaveLabel ?? "Save"}
             </button>
           </div>
         ) : (

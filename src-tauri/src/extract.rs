@@ -35,6 +35,8 @@ const MAX_LINE: usize = 160;
 const MAX_PART: u64 = 10_000_000;
 const MAX_PARTS: usize = 5_000;
 const HIDDEN: &str = "[hidden]";
+/// The place of an excerpt that depends on Git, and not only on the file.
+pub(crate) const DIFF: &str = "changes since the last commit";
 
 type Problem = &'static str;
 type Outcome<T> = std::result::Result<T, Problem>;
@@ -969,7 +971,7 @@ pub(crate) fn document(
             found.hidden += count;
             let lines: Vec<_> = diff.lines().map(|line| (0, line)).collect();
             let diff = excerpt("", &lines).map(|found| Excerpt {
-                place: "changes since the last commit".into(),
+                place: DIFF.into(),
                 ..found
             });
             found.excerpts.splice(0..0, diff);

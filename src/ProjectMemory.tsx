@@ -1,6 +1,7 @@
 import { Brain, FileText } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type Fact, type FactKind, type Freshness, type Memory, type RefreshOutcome, type Refreshed, api, toAppError } from "./api";
+import { EvidenceSearch } from "./EvidenceSearch";
 import { Field, Time } from "./ui";
 
 export function factLabel({ kind, about }: { kind: FactKind; about: string }) {
@@ -37,13 +38,15 @@ type Props = {
   /** Facts can change in the other views, so they are read again when this one is back. */
   shown: boolean;
   analysis: boolean;
+  /** The latest checkpoint. */
+  latest?: number;
   onOverview: () => void;
   /** Shown with what the user said. */
   children: ReactNode;
 };
 
 /** What the user said, and what the remembered files say. Shown apart, because either can be wrong. */
-export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, onOverview, children }: Props) {
+export function ProjectMemory({ projectId, root, revision, shown, analysis: allowed, latest, onOverview, children }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const files = useRef<HTMLHeadingElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
@@ -268,6 +271,17 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
         </>
       )}
       </div>
+      {allowed && (
+        <div className="part wide">
+          <EvidenceSearch
+            projectId={projectId}
+            root={root}
+            files={analysis?.sources.map(({ path }) => path) ?? []}
+            revision={JSON.stringify([analysis?.observedAt, facts, latest])}
+            disabled={saving || refreshing}
+          />
+        </div>
+      )}
       <div className="part memory">
         <h2 ref={heading} tabIndex={-1}>
           <Brain aria-hidden />

@@ -94,6 +94,14 @@ pub struct FactPick {
     pub updated_at: i64,
 }
 
+/// The model the user chose.
+pub(crate) struct Writer {
+    pub provider: Provider,
+    model: String,
+    /// Only for Groq.
+    key: Option<String>,
+}
+
 /// The ids an answer may cite.
 struct Citable {
     notes: HashSet<i64>,
@@ -225,7 +233,7 @@ fn refused(
             format!("Groq doesn't offer the model {model}. Change it in Settings.")
         }
         (_, StatusCode::PAYLOAD_TOO_LARGE) => {
-            "That's too much text for your Groq plan. Choose fewer notes.".into()
+            "That's too much text for your Groq plan. Choose less.".into()
         }
         (_, StatusCode::TOO_MANY_REQUESTS) => match retry_after {
             Some(seconds) => {
@@ -380,15 +388,18 @@ impl Library {
         Ok(())
     }
 
-    /// `shown` is where the window said the notes would go. They never go anywhere else.
-    pub async fn briefing(
-        &self,
-        project_id: i64,
-        selection: Selection,
-        mode: Mode,
-        shown: Provider,
-    ) -> Result<Vec<Statement>> {
-        self.analysis_root(project_id).await?;
+    /// Whether the user agreed that text from this project's files and facts goes to Groq.
+    pub(crate) async fn files_online(&self, project_id: i64) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT files_online FROM projects WHERE id = ?")
+                .bind(project_id)
+                .fetch_one(&self.db)
+                .await?,
+        )
+    }
+
+    /// Refuses when Settings changed since the window showed where the text would go.
+    pub(crate) async fn writer(&self, shown: Provider) -> Result<Writer> {
         let settings = self.settings().await?;
         let provider = settings.ai_provider;
         if !settings.ai_recap {
@@ -399,6 +410,153 @@ impl Library {
                 "The AI provider changed. Go back to the Library and open the project again.",
             ));
         }
+        let key = match provider {
+            Provider::Local => None,
+            Provider::Groq => Some(
+                self.platform
+                    .groq_key()?
+                    .ok_or(AppError::Invalid("Save your Groq key in Settings first."))?,
+            ),
+        };
+        let model = match provider {
+            Provider::Local => settings.ai_model,
+            Provider::Groq => settings.groq_model,
+        };
+        Ok(Writer {
+            provider,
+            model,
+            key,
+        })
+    }
+
+    /// One request, and the answer as the model wrote it: JSON that nobody checked yet. `on_text`
+    /// gets all that was written so far, each time there is more. Only the local model does that:
+    /// Groq can't send an answer in parts when it has to follow a schema.
+    pub(crate) async fn write(
+        &self,
+        writer: &Writer,
+        name: &str,
+        schema: serde_json::Value,
+        rules: &str,
+        text: &str,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<String> {
+        let Writer {
+            provider,
+            model,
+            key,
+        } = writer;
+        let messages = json!([
+            { "role": "system", "content": rules },
+            { "role": "user", "content": text }
+        ]);
+        let (url, request) = match provider {
+            Provider::Local => (
+                format!("{}/api/chat", self.model_url),
+                json!({
+                    "model": model,
+                    "stream": true,
+                    // Thinking models (qwen3) would reason for minutes first; on a CPU that hits the timeout.
+                    "think": false,
+                    "format": schema,
+                    "options": { "temperature": 0, "num_ctx": CONTEXT },
+                    "messages": messages
+                }),
+            ),
+            Provider::Groq => (
+                format!("{}/openai/v1/chat/completions", self.groq_url),
+                json!({
+                    "model": model,
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": { "name": name, "strict": true, "schema": schema }
+                    },
+                    // Leaves room for the notes in a free plan's 8,000 tokens a minute.
+                    "max_completion_tokens": 3000,
+                    "temperature": 0,
+                    "messages": messages
+                }),
+            ),
+        };
+
+        // No proxy and no redirect: the request can only reach the address above.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(match provider {
+                Provider::Local => 3,
+                Provider::Groq => 10,
+            }))
+            // A computer without a graphics card reads slowly. Stop ends it at any time.
+            .timeout(Duration::from_secs(match provider {
+                Provider::Local => 300,
+                Provider::Groq => 120,
+            }))
+            .build()
+            .map_err(|e| unavailable(*provider, model, e))?;
+        let mut call = client.post(url).json(&request);
+        if let Some(key) = key {
+            call = call.bearer_auth(key);
+        }
+        let call = async {
+            let mut response = call.send().await?;
+            let status = response.status();
+            if !status.is_success() {
+                let retry_after = response.headers().get("retry-after");
+                let seconds = retry_after.and_then(|v| v.to_str().ok()?.parse().ok());
+                return Ok(Err(refused(*provider, model, status, seconds)));
+            }
+            let mut content = String::new();
+            if *provider == Provider::Groq {
+                let body: serde_json::Value = response.json().await?;
+                let written = body.pointer("/choices/0/message/content");
+                content.push_str(written.and_then(|v| v.as_str()).unwrap_or_default());
+                return Ok(Ok(content));
+            }
+            // One JSON object per line. A piece from the network can end anywhere, even inside a
+            // letter, so only whole lines are read.
+            let mut rest = Vec::new();
+            loop {
+                let more = response.chunk().await?;
+                let ended = more.is_none();
+                rest.extend(more.unwrap_or_default());
+                if ended {
+                    rest.push(b'\n');
+                }
+                while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = rest.drain(..=end).collect();
+                    let line: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
+                    if line.get("error").is_some() {
+                        return Ok(Err(refused(*provider, model, StatusCode::OK, None)));
+                    }
+                    if let Some(new) = line.pointer("/message/content").and_then(|v| v.as_str()) {
+                        content.push_str(new);
+                        on_text(&content);
+                    }
+                }
+                if ended {
+                    return Ok(Ok(content));
+                }
+            }
+        };
+        let content = call.await.map_err(|e| unavailable(*provider, model, e))??;
+        if content.is_empty() {
+            return Err(refused(*provider, model, StatusCode::OK, None));
+        }
+        Ok(content)
+    }
+
+    /// `shown` is where the window said the notes would go. They never go anywhere else.
+    pub async fn briefing(
+        &self,
+        project_id: i64,
+        selection: Selection,
+        mode: Mode,
+        shown: Provider,
+    ) -> Result<Vec<Statement>> {
+        self.analysis_root(project_id).await?;
+        let writer = self.writer(shown).await?;
+        let provider = writer.provider;
         let Selection {
             files: picks,
             facts: said,
@@ -411,14 +569,6 @@ impl Library {
         let typed = [draft.progress, draft.next_step, draft.decision];
         let typed = typed.map(|text| text.trim().to_string());
         let has_typed = typed.iter().any(|text| !text.is_empty());
-        let key = match provider {
-            Provider::Local => None,
-            Provider::Groq => Some(
-                self.platform
-                    .groq_key()?
-                    .ok_or(AppError::Invalid("Save your Groq key in Settings first."))?,
-            ),
-        };
         let with_note: HashSet<i64> = selection.checkpoint_ids.into_iter().collect();
         let with_decision: HashSet<i64> = selection.decision_ids.into_iter().collect();
         let chosen: HashSet<i64> = with_note.union(&with_decision).copied().collect();
@@ -531,10 +681,7 @@ impl Library {
         self.analysis_root(project_id).await?;
         // Asked last, so an agreement taken back while the files were read counts.
         if provider == Provider::Groq && from_files {
-            let agreed: bool = sqlx::query_scalar("SELECT files_online FROM projects WHERE id = ?")
-                .bind(project_id)
-                .fetch_one(&self.db)
-                .await?;
+            let agreed = self.files_online(project_id).await?;
             if !agreed {
                 return Err(AppError::Invalid(
                     "You haven't agreed to send this project's files and facts to Groq.",
@@ -658,7 +805,6 @@ impl Library {
             "sources": sources,
             "commits": cited
         });
-        let options = json!({ "temperature": 0, "num_ctx": CONTEXT });
         if !files.is_empty() {
             properties["files"] = allowed(file_ids.iter().map(|id| json!(id)).collect(), "string");
         }
@@ -707,79 +853,12 @@ impl Library {
             "properties": { "statements": list },
             "additionalProperties": false
         });
-        let messages = json!([
-            { "role": "system", "content": format!("{} {}", INSTRUCTIONS, mode.direction()) },
-            { "role": "user", "content": text }
-        ]);
-        let (model, url, answer, request) = match provider {
-            Provider::Local => (
-                &settings.ai_model,
-                format!("{}/api/chat", self.model_url),
-                "/message/content",
-                json!({
-                    "model": settings.ai_model,
-                    "stream": false,
-                    // Thinking models (qwen3) would reason for minutes first; on a CPU that hits the timeout.
-                    "think": false,
-                    "format": schema,
-                    "options": options,
-                    "messages": messages
-                }),
-            ),
-            Provider::Groq => (
-                &settings.groq_model,
-                format!("{}/openai/v1/chat/completions", self.groq_url),
-                "/choices/0/message/content",
-                json!({
-                    "model": settings.groq_model,
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": { "name": "recap", "strict": true, "schema": schema }
-                    },
-                    // Leaves room for the notes in a free plan's 8,000 tokens a minute.
-                    "max_completion_tokens": 3000,
-                    "temperature": 0,
-                    "messages": messages
-                }),
-            ),
-        };
-
-        // No proxy and no redirect: the request can only reach the address above.
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(match provider {
-                Provider::Local => 3,
-                Provider::Groq => 10,
-            }))
-            // A computer without a graphics card reads slowly. Stop ends it at any time.
-            .timeout(Duration::from_secs(match provider {
-                Provider::Local => 300,
-                Provider::Groq => 120,
-            }))
-            .build()
-            .map_err(|e| unavailable(provider, model, e))?;
-        let mut call = client.post(url).json(&request);
-        if let Some(key) = key {
-            call = call.bearer_auth(key);
-        }
-        let call = async {
-            let response = call.send().await?;
-            let status = response.status();
-            if !status.is_success() {
-                let retry_after = response.headers().get("retry-after");
-                let seconds = retry_after.and_then(|v| v.to_str().ok()?.parse().ok());
-                return Ok(Err(refused(provider, model, status, seconds)));
-            }
-            Ok(Ok(response.json::<serde_json::Value>().await?))
-        };
+        let rules = format!("{INSTRUCTIONS} {}", mode.direction());
         // Stopping drops the request, which also stops the local runtime's work.
-        let body = tokio::select! {
-            result = call => result.map_err(|e| unavailable(provider, model, e))??,
+        let mut unwatched = |_: &str| ();
+        let content = tokio::select! {
+            content = self.write(&writer, "recap", schema, &rules, &text, &mut unwatched) => content?,
             () = stopped => return Err(AppError::Cancelled),
-        };
-        let Some(content) = body.pointer(answer).and_then(|v| v.as_str()) else {
-            return Err(refused(provider, model, StatusCode::OK, None));
         };
         let citable = Citable {
             notes: citable_notes.into_iter().collect(),
@@ -788,7 +867,7 @@ impl Library {
             facts: facts.iter().map(|fact| fact.id).collect(),
             changes: change_ids,
         };
-        let result = checked(content, &citable)?;
+        let result = checked(&content, &citable)?;
         let count = |section: Section| {
             let found = result
                 .iter()
@@ -817,7 +896,7 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::library::{
         Pin, Status,
@@ -833,7 +912,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// A runtime that answers each request with the next reply, and hands back what it received.
-    fn runtime(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>) {
+    pub(crate) fn runtime(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sent, received) = mpsc::channel();
@@ -1308,7 +1387,7 @@ mod tests {
         for expected in [
             "didn't choose",
             "didn't accept your key",
-            "Choose fewer notes",
+            "Choose less",
             "reached your Groq limit",
             "having trouble",
             // A redirect isn't followed.

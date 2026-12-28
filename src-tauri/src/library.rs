@@ -19,6 +19,7 @@ use crate::{
     changes::{GitState, save_baselines, save_snapshot},
     error::{AppError, Result},
     identify::Type,
+    passages::Index,
     platform::Platform,
     settings::Terminal,
 };
@@ -134,6 +135,8 @@ pub struct Library {
     pub(crate) stop_recap: tokio::sync::Notify,
     /// Set to stop the running folder listing. Each listing has its own.
     pub(crate) stop_inventory: Mutex<Arc<AtomicBool>>,
+    /// The searchable text of one project, once it was searched.
+    pub(crate) index: Mutex<Option<Index>>,
 }
 
 impl Library {
@@ -154,6 +157,7 @@ impl Library {
             groq_url: crate::recap::GROQ.into(),
             stop_recap: tokio::sync::Notify::new(),
             stop_inventory: Mutex::default(),
+            index: Mutex::default(),
         };
         library.migrate().await?;
         Ok(library)
@@ -356,6 +360,8 @@ impl Library {
         .bind(project_id)
         .execute(&self.db)
         .await?;
+        // The folder may be another one now.
+        self.clear_index();
         Ok(())
     }
 
@@ -433,6 +439,7 @@ impl Library {
             .bind(project_id)
             .execute(&self.db)
             .await?;
+        self.clear_index();
         found(result)
     }
 

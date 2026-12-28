@@ -264,6 +264,51 @@ export type Overview = {
   skipped: { path: string; why: string }[];
   excerpts: Point[];
 };
+/** One piece that can answer a question. Words found are between U+0001 and U+0002 in `text`. */
+export type Piece = {
+  key: string;
+  kind: "nextStep" | "note" | "decision" | "fact" | "status" | "changes" | "commit" | "claim" | "passage";
+  /** Empty is a field the user left blank. */
+  text: string;
+  path: string;
+  title: string;
+  place: string;
+  at: number | null;
+  /** True then, and maybe not now. */
+  past: boolean;
+  why: string;
+};
+/** The most relevant first. `gaps` were asked for and aren't there, `omitted` didn't fit the limit. */
+export type Gathered = {
+  evidence: Piece[];
+  gaps: string[];
+  omitted: number;
+  used: number;
+  limit: number;
+  files: number;
+  passages: number;
+  skipped: Overview["skipped"];
+  checkedAt: number;
+  /** Of the evidence, to ask for an answer from exactly that. */
+  stamp: string;
+};
+/** Sentences whose sources were all sent. Nobody checked that the sources say it. */
+export type Answered = {
+  claims: {
+    basis: "said" | "observed" | "both" | "interpretation" | "recommendation";
+    text: string;
+    /** Keys of the evidence. */
+    evidence: string[];
+  }[];
+  complete: "yes" | "partly" | "no";
+  /** Names and other words of the question that nothing it was given mentions. */
+  unknown: string[];
+  withheld: number;
+  /** Left out of what went to Groq. */
+  kept: number;
+};
+/** Narrows where to look. Without `files`, every approved one. */
+export type Scope = { records: boolean; files: string[] | null };
 export type GitHistory = { branch: string | null; commits: Commit[] };
 
 export const defaultSettings: Settings = {
@@ -313,6 +358,7 @@ export type AppError =
         | "launch"
         | "storage"
         | "recap"
+        | "answer"
         | "cancelled"
         | "unknown";
       message: string;
@@ -401,6 +447,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
+  /** Asks where, then writes this exact text. Nothing when the user cancelled. */
+  exportHandoff: (name: string, text: string) => invoke<string | null>("export_handoff", { name, text }),
   exportBackup: () => invoke<string | null>("export_backup"),
   pickBackup: () => invoke<string | null>("pick_backup"),
   /** Checks the whole backup and counts what it holds, without changing anything. */
@@ -443,6 +491,26 @@ export const api = {
   refreshAnalysis: (projectId: number, root: string, verify: boolean) =>
     invoke<Refreshed>("refresh_analysis", { projectId, root, verify }),
   /** Takes back the approval of one file. */
+  /** Reads the approved files that are new or changed first. `stopListing` stops it. */
+  findEvidence: (projectId: number, root: string, text: string, scope: Scope) =>
+    invoke<Gathered>("find_evidence", { projectId, root, text, scope }),
+  /**
+   * Asks the model that `provider` names. `stopRecap` stops it. `onDraft` gets all sentences so far:
+   * they can still change or go.
+   */
+  answer: (
+    projectId: number,
+    root: string,
+    text: string,
+    scope: Scope,
+    stamp: string,
+    provider: Provider,
+    onDraft: (sentences: string[]) => void,
+  ) => {
+    const draft = new Channel<string[]>();
+    draft.onmessage = onDraft;
+    return invoke<Answered>("answer_question", { projectId, root, text, scope, stamp, provider, draft });
+  },
   revokeSource: (projectId: number, path: string) => invoke<void>("revoke_source", { projectId, path }),
   forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
   addFact: (projectId: number, kind: FactKind, about: string, text: string) =>

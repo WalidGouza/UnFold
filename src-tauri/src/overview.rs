@@ -86,7 +86,7 @@ pub struct Overview {
 }
 
 /// A remembered file: its path, the version the user approved, and the places they kept.
-type Approved = (String, String, Json<Vec<String>>);
+pub(crate) type Approved = (String, String, Json<Vec<String>>);
 
 struct Review {
     level: Level,
@@ -97,7 +97,7 @@ struct Review {
 
 /// Reads the approved places of the approved versions. A file that changed is left out: what it
 /// says now is only used after a refresh.
-fn read_approved(
+pub(crate) fn read_approved(
     root: &Path,
     stop: &AtomicBool,
     level: Level,
@@ -139,7 +139,7 @@ fn extension(path: &str) -> String {
 }
 
 /// The title an excerpt opens with, and its depth where the format tells it.
-fn heading(part: &Part) -> Option<(usize, String)> {
+pub(crate) fn heading(part: &Part) -> Option<(usize, String)> {
     let line = part.text.lines().next()?.trim();
     let (depth, title) = match extension(&part.path).as_str() {
         "md" | "markdown" => {
@@ -424,7 +424,7 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use tempfile::TempDir;
@@ -448,7 +448,7 @@ mod tests {
     }
 
     /// Approves every excerpt of these files.
-    async fn approve(library: &Library, id: i64, root: &str, paths: &[&str]) {
+    pub(crate) async fn approve(library: &Library, id: i64, root: &str, paths: &[&str]) {
         let paths = paths.iter().map(|path| (*path).into()).collect();
         let seen = library.preview_sources(id, root, paths, Level::Standard);
         let files = seen

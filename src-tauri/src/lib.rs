@@ -1,3 +1,4 @@
+mod answer;
 mod changes;
 mod error;
 mod extract;
@@ -7,10 +8,12 @@ mod launch;
 mod library;
 mod memory;
 mod overview;
+mod passages;
 mod platform;
 mod recap;
 mod refresh;
 mod repository;
+mod retrieve;
 mod search;
 mod settings;
 mod templates;
@@ -21,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use answer::Answer;
 use error::Result;
 use extract::{Document, Level};
 use identify::Manifest;
@@ -31,6 +35,7 @@ use memory::{Approved, FactKind, Freshness, Memory};
 use overview::Overview;
 use recap::{GitHistory, Statement};
 use refresh::Refreshed;
+use retrieve::{Gathered, Scope};
 use settings::{BackupSummary, Settings};
 use std::collections::{BTreeSet, HashMap};
 use tauri::{AppHandle, Manager, State, WebviewWindow, Wry, ipc::Channel};
@@ -166,6 +171,38 @@ async fn project_overview(
     root: String,
 ) -> Result<Option<Overview>> {
     library.project_overview(project_id, &root).await
+}
+
+/// Collects what can answer a question, on this computer and without a model.
+#[tauri::command]
+async fn find_evidence(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    text: String,
+    scope: Scope,
+) -> Result<Gathered> {
+    library.find_evidence(project_id, &root, &text, scope).await
+}
+
+/// `stamp` is of the evidence on screen: anything else is refused, not sent.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // The window sends each of them.
+async fn answer_question(
+    library: State<'_, Library>,
+    project_id: i64,
+    root: String,
+    text: String,
+    scope: Scope,
+    stamp: String,
+    provider: settings::Provider,
+    draft: Channel<Vec<String>>,
+) -> Result<Answer> {
+    // A closed window has nobody left to tell.
+    let on_draft = move |sentences| drop(draft.send(sentences));
+    library
+        .answer(project_id, &root, &text, scope, &stamp, provider, on_draft)
+        .await
 }
 
 #[tauri::command]
@@ -599,6 +636,33 @@ async fn export_backup(
     Ok(Some(file))
 }
 
+/// Windows refuses these characters in file names.
+fn file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
+        .collect()
+}
+
+/// Asks where to save the text the user reviewed, and writes exactly that. Reads and changes
+/// nothing of the project, so it doesn't count as activity.
+#[tauri::command]
+async fn export_handoff(
+    window: WebviewWindow,
+    name: String,
+    text: String,
+) -> Result<Option<String>> {
+    let Some(file) = chooser(&window, None)
+        .add_filter("Markdown", &["md"])
+        .set_file_name(format!("{} handoff.md", file_name(&name)))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = file.to_string();
+    std::fs::write(&file, text)?;
+    Ok(Some(file))
+}
+
 /// Asks where to save the profile. Gives back the file, or nothing if the user cancelled.
 #[tauri::command]
 async fn export_profile(
@@ -608,11 +672,7 @@ async fn export_profile(
     profile_id: i64,
     name: String,
 ) -> Result<Option<String>> {
-    // Windows refuses these characters in file names.
-    let name: String = name
-        .chars()
-        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
-        .collect();
+    let name = file_name(&name);
     let Some(file) = chooser(&window, None)
         .add_filter("UnFold launch profile", &["json"])
         .set_file_name(format!("{name} launch profile.json"))
@@ -735,6 +795,8 @@ pub fn run() {
             project_memory,
             check_sources,
             project_overview,
+            find_evidence,
+            answer_question,
             remember_analysis,
             refresh_analysis,
             forget_analysis,
@@ -792,6 +854,7 @@ pub fn run() {
             preview_backup,
             search,
             export_profile,
+            export_handoff,
             import_profile,
             restore_backup
         ])
