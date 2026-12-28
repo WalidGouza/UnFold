@@ -1,7 +1,8 @@
-import { ArchiveRestore, ArrowUpRight, BookOpen, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, LayoutGrid, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Sparkles, Terminal } from "lucide-react";
+import { ArchiveRestore, ArrowUpRight, BookOpen, Check, ChevronLeft, CircleArrowRight, Copy, Eye, FolderOpen, FolderSearch, History, LayoutGrid, MessageCircleQuestion, NotebookPen, Paperclip, Pin, Plus, Rocket, Scale, Settings, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Change, type Checkpoint, type FileChange, type LastRun, type LaunchItem, type Profile, type Project, type Provider, type RepositoryReport, type Resource, type Setup, api } from "./api";
 import type { Launch, View } from "./App";
+import { type About, Ask } from "./Ask";
 import { FolderInventory } from "./FolderInventory";
 import { RepositoryPanel } from "./RepositoryPanel";
 import { Hero } from "./Hero";
@@ -65,6 +66,9 @@ type Props = {
   onWrapUp: (checkpoint: Checkpoint | undefined, hasPinned: boolean, suggest: boolean) => void;
 };
 
+/** Not for normal use before its answers were measured. */
+const ASK = import.meta.env.DEV;
+
 export function Workspace(props: Props) {
   const { project, backLabel, resuming, actions, run, launch, notify, onCopyPath, onBack, onView } = props;
   // An archived project only has its Workspace.
@@ -78,6 +82,10 @@ export function Workspace(props: Props) {
   const [knowledge, setKnowledge] = useState(false);
   if (view === "knowledge" && !knowledge) setKnowledge(true);
   const model = project.analysis ? props.model : null;
+  /** A passage of the Overview to ask about. A new object each time, so the same one can be asked again. */
+  const [about, setAbout] = useState<About | null>(null);
+  const [asking, setAsking] = useState(false);
+  if (view === "ask" && !asking) setAsking(true);
   const [report, setReport] = useState<RepositoryReport>();
   const [working, setWorking] = useState<string>();
   useEffect(() => setWorking(undefined), [project.rootPath]);
@@ -308,6 +316,28 @@ export function Workspace(props: Props) {
             <BookOpen />
             Knowledge
           </button>
+          {ASK && (
+            <button aria-pressed={view === "ask"} onClick={() => onView("ask")}>
+              <MessageCircleQuestion />
+              Ask UnFold
+            </button>
+          )}
+        </div>
+      )}
+
+      {ASK && asking && !project.archived && (
+        <div className="view" hidden={view !== "ask"}>
+          <Ask
+            key={project.rootPath}
+            projectId={project.id}
+            root={project.rootPath}
+            shown={view === "ask"}
+            analysis={project.analysis}
+            writer={model ? { provider: props.provider, model, filesOnline: project.filesOnline } : null}
+            about={about}
+            onAnalysis={() => actions.onAnalysis(project, true)}
+            onSettings={props.onSettings}
+          />
         </div>
       )}
 
@@ -320,7 +350,6 @@ export function Workspace(props: Props) {
             shown={view === "knowledge"}
             analysis={project.analysis}
             latest={latestId}
-            writer={model ? { provider: props.provider, model, filesOnline: project.filesOnline } : null}
             onAnalysis={(on) => actions.onAnalysis(project, on)}
             types={project.types}
             onTypes={(types) => actions.onTypes(project, types)}
@@ -341,6 +370,14 @@ export function Workspace(props: Props) {
               root={project.rootPath}
               types={project.types}
               onUnderstand={() => onView("knowledge")}
+              onAsk={
+                ASK
+                  ? (about) => {
+                      setAbout({ ...about });
+                      onView("ask");
+                    }
+                  : undefined
+              }
               analysis={project.analysis}
               onAnalysis={() => actions.onAnalysis(project, true)}
               onSettings={props.onSettings}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { type Memory, type Overview, type Project, type ProjectType, type Provider, type RecapMode, type Checkpoint, type GitHistory, type Statement, type Freshness, api, toAppError } from "./api";
 import { Sparkles, ArrowRightCircle, SlidersHorizontal, FileText, GitCommitHorizontal, Clock3 } from "lucide-react";
 import { Evidence, Pin, ProjectOverview } from "./Overview";
+import type { About } from "./Ask";
 import { factLabel, freshness } from "./ProjectMemory";
 import { MAX_TEXT, aboutStep, leaveOut, placeOf, startsFirst } from "./context";
 import { Time } from "./ui";
@@ -63,6 +64,8 @@ type Props = {
   onSettings: () => void;
   /** The user agreed to send ticked files and facts of this project to Groq. */
   filesOnline: boolean;
+  /** Starts a question about a passage. */
+  onAsk?: (about: About) => void;
   onFilesOnline: (on: boolean) => void;
   /** False while Workspace is in front. The choices and a running recap stay. */
   shown: boolean;
@@ -98,7 +101,7 @@ function Note({ progress, nextStep, decision }: Partial<Checkpoint>) {
  * Shows exactly what goes to the model, and where, before anything is sent. The recap is kept in
  * memory only, and the chosen notes stay on screen whatever the model does.
  */
-export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, analysis, onAnalysis, onSettings, filesOnline, onFilesOnline }: Props) {
+export function Briefing({ projectId, checkpoints, provider, model, shown, onLeave, selected, working, overview, root, types, onUnderstand, onAsk, analysis, onAnalysis, onSettings, filesOnline, onFilesOnline }: Props) {
   const key = "unfold.recap.mode." + projectId;
   const [mode, setMode] = useState<RecapMode>(() => {
     if (overview || !model) return "overview";
@@ -449,6 +452,7 @@ export function Briefing({ projectId, checkpoints, provider, model, shown, onLea
           types={types}
           revision={factRevision}
           onUnderstand={onUnderstand}
+          onAsk={onAsk}
           onLoaded={(next, known) => {
             setFacts(known);
             if (next !== found) showFiles(next);

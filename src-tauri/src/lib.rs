@@ -187,6 +187,7 @@ async fn find_evidence(
 
 /// `stamp` is of the evidence on screen: anything else is refused, not sent.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // The window sends each of them.
 async fn answer_question(
     library: State<'_, Library>,
     project_id: i64,
@@ -195,9 +196,12 @@ async fn answer_question(
     scope: Scope,
     stamp: String,
     provider: settings::Provider,
+    draft: Channel<Vec<String>>,
 ) -> Result<Answer> {
+    // A closed window has nobody left to tell.
+    let on_draft = move |sentences| drop(draft.send(sentences));
     library
-        .answer(project_id, &root, &text, scope, &stamp, provider)
+        .answer(project_id, &root, &text, scope, &stamp, provider, on_draft)
         .await
 }
 

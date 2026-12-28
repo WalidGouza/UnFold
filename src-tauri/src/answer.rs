@@ -86,7 +86,8 @@ pub struct Answer {
 #[derive(Deserialize)]
 struct Written {
     claims: Vec<WrittenClaim>,
-    complete: Complete,
+    /// Written last, so it is missing until then.
+    complete: Option<Complete>,
 }
 
 #[derive(Deserialize)]
@@ -177,11 +178,40 @@ fn subjects(question: &str) -> Vec<(String, String)> {
     .collect()
 }
 
+/// Ends an unfinished JSON text where it is, so that what is there can be read. Often it still
+/// isn't valid, as after a comma. The next piece settles that.
+fn close(partial: &str) -> String {
+    let (mut open, mut quoted, mut escaped) = (Vec::new(), false, false);
+    for c in partial.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '{' if !quoted => open.push('}'),
+            '[' if !quoted => open.push(']'),
+            '}' | ']' if !quoted => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut whole = partial.to_string();
+    if escaped {
+        whole.pop();
+    }
+    if quoted {
+        whole.push('"');
+    }
+    whole.extend(open.iter().rev());
+    whole
+}
+
 /// Keeps the sentences whose sources were all sent. The others are only counted.
 fn checked(content: &str, question: &str, sent: &[Evidence], names: &[String]) -> Result<Answer> {
-    let written: Written = serde_json::from_str(content).map_err(|_| {
+    let discarded = || {
         AppError::Answer("The model's answer was discarded: it wasn't in the expected form.".into())
-    })?;
+    };
+    let written: Written = serde_json::from_str(content).map_err(|_| discarded())?;
     let total = written.claims.len();
     let subjects = subjects(question);
     let mut claims = Vec::new();
@@ -225,7 +255,7 @@ fn checked(content: &str, question: &str, sent: &[Evidence], names: &[String]) -
         });
     }
     let withheld = total - claims.len();
-    let complete = match written.complete {
+    let complete = match written.complete.ok_or_else(discarded)? {
         _ if claims.is_empty() => Complete::No,
         // Something it needed is gone, or was never there.
         Complete::Yes if withheld > 0 || !names.is_empty() => Complete::Partly,
@@ -240,8 +270,25 @@ fn checked(content: &str, question: &str, sent: &[Evidence], names: &[String]) -
     })
 }
 
+/// The sentences of an answer that is still being written.
+fn draft(
+    partial: &str,
+    question: &str,
+    sent: &[Evidence],
+    names: &[String],
+) -> Result<Vec<String>> {
+    let mut written: serde_json::Value = serde_json::from_str(&close(partial)).unwrap_or_default();
+    // Not decided yet, and not shown.
+    written["complete"] = json!("no");
+    let answer = checked(&written.to_string(), question, sent, names)?;
+    Ok(answer.claims.into_iter().map(|claim| claim.text).collect())
+}
+
 impl Library {
     /// `stamp` is of the evidence the window shows, and `provider` where it said it would go.
+    /// `on_draft` gets the sentences written so far, which passed the same checks as the answer.
+    /// They can still change or go.
+    #[allow(clippy::too_many_arguments)] // The window sends each of them.
     pub async fn answer(
         &self,
         project_id: i64,
@@ -250,13 +297,14 @@ impl Library {
         scope: Scope,
         stamp: &str,
         provider: Provider,
+        mut on_draft: impl FnMut(Vec<String>) + Send,
     ) -> Result<Answer> {
         // Listens from the start, so a stop at any moment counts. Dropping the work ends it.
         let stopped = self.stop_recap.notified();
         tokio::pin!(stopped);
         stopped.as_mut().enable();
         tokio::select! {
-            answer = self.write_answer(project_id, shown, text, scope, stamp, provider) => {
+            answer = self.write_answer(project_id, shown, text, scope, stamp, provider, &mut on_draft) => {
                 answer.map_err(|error| match error {
                     AppError::Recap(why) => AppError::Answer(why),
                     other => other,
@@ -266,6 +314,7 @@ impl Library {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn write_answer(
         &self,
         project_id: i64,
@@ -274,6 +323,7 @@ impl Library {
         scope: Scope,
         stamp: &str,
         provider: Provider,
+        on_draft: &mut (dyn FnMut(Vec<String>) + Send),
     ) -> Result<Answer> {
         if text.chars().count() > MOST_QUESTION {
             return Err(AppError::Invalid("This question is too long."));
@@ -283,7 +333,7 @@ impl Library {
         let found = self.find_evidence(project_id, shown, text, scope).await?;
         if found.stamp != stamp {
             return Err(AppError::Invalid(
-                "What UnFold found has changed. Search again first.",
+                "What UnFold found has changed meanwhile. Ask again.",
             ));
         }
         let mut sent = found.evidence;
@@ -377,8 +427,19 @@ impl Library {
             },
             "additionalProperties": false
         });
+        let mut last = Vec::new();
+        let mut on_text = |partial: &str| {
+            let Ok(draft) = draft(partial, text, &sent, &names) else {
+                return;
+            };
+            if draft != last {
+                last.clone_from(&draft);
+                on_draft(draft);
+            }
+        };
+        let request = request.to_string();
         let content = self
-            .write(&writer, "answer", schema, RULES, &request.to_string())
+            .write(&writer, "answer", schema, RULES, &request, &mut on_text)
             .await?;
         let answer = checked(&content, text, &sent, &names)?;
         if answer.complete == Complete::Yes {
@@ -427,7 +488,7 @@ mod tests {
     ) -> Result<Answer> {
         let found = library.find_evidence(id, shown, text, ALL).await?;
         library
-            .answer(id, shown, text, ALL, &found.stamp, provider)
+            .answer(id, shown, text, ALL, &found.stamp, provider, |_| ())
             .await
     }
 
@@ -537,14 +598,14 @@ mod tests {
 
         let found = library.find_evidence(id, &shown, "port", ALL).await;
         let stamp = found.unwrap().stamp;
-        let answer = |provider| library.answer(id, &shown, "port", ALL, &stamp, provider);
+        let answer = |provider| library.answer(id, &shown, "port", ALL, &stamp, provider, |_| ());
         assert!(
             answer(Provider::Groq).await.is_err(),
             "the window showed Groq"
         );
         save(&library, id, "The port moved", "", "", 0).await;
         let changed = answer(Provider::Local).await.unwrap_err().to_string();
-        assert!(changed.contains("Search again"), "{changed}");
+        assert!(changed.contains("Ask again"), "{changed}");
         library.revoke_source(id, "README.md").await.unwrap();
         assert!(answer(Provider::Local).await.is_err());
         library.set_analysis(id, false).await.unwrap();
@@ -628,6 +689,95 @@ mod tests {
         assert!(names("Which port does the server use?").is_empty());
     }
 
+    /// The local model's reply in parts, as Ollama sends them. They end inside words and letters.
+    #[tokio::test]
+    async fn r05_a_draft_passes_the_same_checks_and_a_stop_ends_it() {
+        let dir = TempDir::new().unwrap();
+        let mut library = open(&dir, &FakePlatform::default()).await;
+        let (id, _, shown) = project(&dir, &library, "Shop").await;
+        save(&library, id, "", "", "Use SQLite, it needs no server", 0).await;
+        turn_on(&library, Provider::Local).await;
+        let content = json!({ "claims": [
+            { "evidence": ["E9"], "kind": "stated", "text": "Invented." },
+            { "evidence": ["E1"], "kind": "stated", "text": "You \"chose\" SQLité." },
+            { "evidence": ["E1"], "kind": "stated", "text": "It replaced Redis." }
+        ], "complete": "yes" })
+        .to_string();
+        let letters: Vec<char> = content.chars().collect();
+        let lines: Vec<_> = letters
+            .chunks(3)
+            .map(|part| json!({ "message": { "content": String::from_iter(part) } }).to_string())
+            .collect();
+        let failed = format!("{}\n{}", lines[0], json!({ "error": "out of memory" }));
+        let (url, _received) = runtime(vec![(200, lines.join("\n")), (200, failed)]);
+        library.model_url = url;
+        let why = "Why did we choose SQLite over Redis?";
+        let found = library.find_evidence(id, &shown, why, ALL).await.unwrap();
+        let mut drafts: Vec<Vec<String>> = Vec::new();
+        let answer = library.answer(
+            id,
+            &shown,
+            why,
+            ALL,
+            &found.stamp,
+            Provider::Local,
+            |draft| {
+                drafts.push(draft);
+            },
+        );
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.claims.len(), 1);
+        assert!(drafts.len() > 5, "{drafts:?}");
+        assert!(
+            drafts.contains(&vec!["You \"chose\" SQLité.".into()]),
+            "{drafts:?}"
+        );
+        let all = drafts.concat().join(" ");
+        assert!(!all.contains("Invented") && !all.contains("Redis"), "{all}");
+
+        let failed = ask(&library, id, &shown, why, Provider::Local).await;
+        assert!(failed.unwrap_err().to_string().contains("couldn't answer"));
+
+        // A model that starts and never ends: the first words arrive, then the user stops.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        library.model_url = format!("http://{}", listener.local_addr().unwrap());
+        let half = &content[..content.find(" SQL").unwrap()];
+        let half = json!({ "message": { "content": half } }).to_string() + "\n";
+        let model = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            // Answers only once it was asked.
+            assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n";
+            stream
+                .write_all((head.to_string() + &half).as_bytes())
+                .unwrap();
+            // Ends when UnFold hangs up.
+            let mut all = Vec::new();
+            let _ = stream.read_to_end(&mut all);
+        });
+        let mut late = 0;
+        let stopped = library.answer(id, &shown, why, ALL, &found.stamp, Provider::Local, |_| {
+            late += 1;
+            library.stop_recap();
+        });
+        let stopped = stopped.await;
+        assert!(matches!(stopped, Err(AppError::Cancelled)), "{stopped:?}");
+        assert_eq!(late, 1);
+        // Stopping hangs up, so the model stops working too. Waits without blocking this thread, which
+        // still has to close the connection.
+        let hung_up = tokio::task::spawn_blocking(move || model.join().unwrap());
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, hung_up).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn unfinished_json_is_closed_where_it_is() {
+        assert_eq!(close(r#"{"a": ["x{", "y\"#), r#"{"a": ["x{", "y"]}"#);
+        assert_eq!(close(r#"{"a": "say \"hi"#), r#"{"a": "say \"hi"}"#);
+        assert_eq!(close(r#"{"a": []}"#), r#"{"a": []}"#);
+    }
+
     /// Opt-in: `cargo test real_ollama_answers -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "needs Ollama running with the configured model"]
@@ -668,8 +818,18 @@ mod tests {
             "Où me suis-je arrêté ? Quelle est la prochaine étape ?",
         ] {
             let started = std::time::Instant::now();
-            let answer = ask(&library, id, &shown, text, Provider::Local).await;
-            println!("{text} {:?}: {answer:#?}", started.elapsed());
+            let found = library.find_evidence(id, &shown, text, ALL).await.unwrap();
+            let (mut first, mut drafts) = (None, 0);
+            let answer =
+                library.answer(id, &shown, text, ALL, &found.stamp, Provider::Local, |_| {
+                    first.get_or_insert_with(|| started.elapsed());
+                    drafts += 1;
+                });
+            let answer = answer.await;
+            println!(
+                "{text} {:?}, first words {first:?}, {drafts} drafts: {answer:#?}",
+                started.elapsed()
+            );
             assert!(answer.is_ok());
         }
         assert_eq!(platform.calls().len(), before);

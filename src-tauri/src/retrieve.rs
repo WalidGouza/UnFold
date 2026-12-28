@@ -117,6 +117,7 @@ const COMMON: &str = " a an the is are was were be been do does did i we you it 
 those my our your me us of to in on at for from by with and or not no what where when which who how \
 why can could should would will have has had there here about any some if so then than as \
 stop stopped left off last time next step decide decided decision decisions chose choose chosen reason \
+know known say says said tell explain else more \
 yesterday today week month days ago since change changed changes \
 le la les un une des du de d l et ou où est sont était ce cette ces il elle je j ai nous vous on que qu \
 qui quoi quel quelle comment pourquoi dans sur pour par avec sans pas ne n s c mon ma mes notre \

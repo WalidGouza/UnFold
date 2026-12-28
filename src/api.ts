@@ -494,9 +494,23 @@ export const api = {
   /** Reads the approved files that are new or changed first. `stopListing` stops it. */
   findEvidence: (projectId: number, root: string, text: string, scope: Scope) =>
     invoke<Gathered>("find_evidence", { projectId, root, text, scope }),
-  /** Asks the model that `provider` names. `stopRecap` stops it. */
-  answer: (projectId: number, root: string, text: string, scope: Scope, stamp: string, provider: Provider) =>
-    invoke<Answered>("answer_question", { projectId, root, text, scope, stamp, provider }),
+  /**
+   * Asks the model that `provider` names. `stopRecap` stops it. `onDraft` gets all sentences so far:
+   * they can still change or go.
+   */
+  answer: (
+    projectId: number,
+    root: string,
+    text: string,
+    scope: Scope,
+    stamp: string,
+    provider: Provider,
+    onDraft: (sentences: string[]) => void,
+  ) => {
+    const draft = new Channel<string[]>();
+    draft.onmessage = onDraft;
+    return invoke<Answered>("answer_question", { projectId, root, text, scope, stamp, provider, draft });
+  },
   revokeSource: (projectId: number, path: string) => invoke<void>("revoke_source", { projectId, path }),
   forgetAnalysis: (projectId: number) => invoke<void>("forget_analysis", { projectId }),
   addFact: (projectId: number, kind: FactKind, about: string, text: string) =>

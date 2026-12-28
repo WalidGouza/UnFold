@@ -2630,17 +2630,35 @@ test("R01, R03: a search shows dated evidence, what it left out, and nothing fro
   await waitFor(() => expect(screen.queryByRole("list", { name: "Evidence found" })).toBeNull());
 });
 
-test("R04: an answer uses only the evidence on screen, says who says what, and admits a gap", async () => {
+const foundPiece = { path: "", title: "", place: "", at: null, past: false, why: "Matches your words" };
+const port = {
+  evidence: [
+    { ...foundPiece, key: "note-1", kind: "note", text: "The port moved to 5000", at: 1 },
+    { ...foundPiece, key: "passage-3", kind: "passage", path: "README.md", text: "The port is 4000" },
+  ],
+  gaps: [], omitted: 0, used: 40, limit: 8000, files: 1, passages: 4, checkedAt: 1, skipped: [], stamp: "s",
+};
+/** Opens the tab where questions are asked. */
+async function openAsk() {
+  await userEvent.click(screen.getByRole("button", { name: "Intelligence" }));
+  await userEvent.click(screen.getByRole("button", { name: "Ask UnFold" }));
+  const panel = within(await screen.findByRole("region", { name: "Ask UnFold" }));
+  await waitFor(() => expect(panel.getByRole<HTMLButtonElement>("button", { name: "Where did I stop?" }).disabled).toBe(false));
+  return panel;
+}
+/** An answer the test ends itself, with the drafts it can still send. */
+function heldAnswers() {
+  const held: { draft: (sentences: string[]) => void; end: (answer: unknown) => void }[] = [];
+  commands.answer_question = ({ draft }) =>
+    new Promise((end) => held.push({ draft: (sentences) => draft.onmessage(sentences), end }));
+  return held;
+}
+const says = (text: string) => ({ claims: [{ basis: "said", text, evidence: ["note-1"] }], complete: "yes", unknown: [], withheld: 0, kept: 0 });
+
+test("R04: nothing goes to Groq before the user saw it, and an answer says who says what and admits a gap", async () => {
   commands.get_settings = () => ({ ...defaultSettings, aiRecap: true, aiProvider: "groq" });
   commands.project_memory = () => ({ facts: [], analysis: null });
-  const piece = { path: "", title: "", place: "", at: null, past: false, why: "Matches your words" };
-  commands.find_evidence = (args) => ({
-    evidence: [
-      { ...piece, key: "note-1", kind: "note", text: "The port moved to 5000", at: 1 },
-      { ...piece, key: "passage-3", kind: "passage", path: "README.md", text: "The port is 4000" },
-    ],
-    gaps: [], omitted: 0, used: 40, limit: 8000, files: 1, passages: 4, checkedAt: 1, skipped: [], stamp: `stamp of ${args!.text}`,
-  });
+  commands.find_evidence = () => port;
   commands.answer_question = () => ({
     claims: [
       { basis: "said", text: "The port is <b>5000</b>.", evidence: ["note-1"] },
@@ -2650,44 +2668,132 @@ test("R04: an answer uses only the evidence on screen, says who says what, and a
   });
   render(<App />);
   await openWorkspace();
-  await openKnowledge();
-  const panel = within(await screen.findByRole("search", { name: "This project" }));
-  const box = panel.getByRole("searchbox", { name: "Search this project" });
-  await userEvent.type(box, "port{Enter}");
-  const part = within(await panel.findByRole("region", { name: "Answer" }));
-  // Searching asks no model, and where the text would go is said first.
+  const panel = await openAsk();
+  // Opening the tab asks nothing.
+  expect(calls("find_evidence")).toEqual([]);
+  panel.getByText(/Files, facts and uncommitted file names stay here/);
+  await userEvent.type(panel.getByRole("textbox", { name: "Your question" }), "port{Enter}");
+  within(await panel.findByRole("list", { name: "Evidence found" })).getByText("The port moved to 5000");
   expect(calls("answer_question")).toEqual([]);
-  part.getByText(/to Groq, online. Files, facts and uncommitted file names stay here/);
 
-  await userEvent.click(part.getByRole("button", { name: "Answer from this" }));
-  const said = within(await part.findByRole("list", { name: "Answer sentences" })).getAllByRole("listitem");
+  await userEvent.click(panel.getByRole("button", { name: "Send to Groq" }));
+  const said = within(await panel.findByRole("list", { name: "Answer" })).getAllByRole("listitem");
   expect(said[0].textContent).toMatch(/^You saidThe port is <b>5000<\/b>\.From: Note · [^;]*$/);
   expect(said[1].textContent).toMatch(/^Interpretation.*From: Note · .*; File · README\.md$/);
-  part.getByText("What UnFold found answers only part of this.");
-  part.getByText(/1 sentence was left out, because nothing that was sent supports it\. 1 result wasn’t sent to Groq/);
-  part.getByText(/not that they say this/);
-  expect(calls("answer_question")).toEqual([
-    ["answer_question", { projectId: 1, root: storefront.rootPath, text: "port", scope: { records: true, files: null }, stamp: "stamp of port", provider: "groq" }],
-  ]);
+  panel.getByText("What UnFold found answers only part of this.");
+  panel.getByText(/1 sentence was left out, because nothing that was sent supports it\. 1 result wasn’t sent to Groq/);
+  panel.getByText(/not that they say this/);
+  const { draft: _, ...sent } = calls("answer_question")[0][1];
+  expect(sent).toEqual({ projectId: 1, root: storefront.rootPath, text: "port", scope: { records: true, files: null }, stamp: "s", provider: "groq" });
 
   // A decision nobody saved.
   commands.answer_question = () => ({ claims: [], complete: "no", unknown: ["Redis"], withheld: 0, kept: 0 });
-  await userEvent.click(part.getByRole("button", { name: "Answer again" }));
-  await part.findByText("What UnFold found doesn’t answer this.");
-  part.getByText("Nothing it was given mentions “Redis”.");
-  expect(part.queryByRole("list")).toBeNull();
+  await userEvent.type(panel.getByRole("textbox", { name: "Your question" }), "Why did we drop Redis?{Enter}");
+  await userEvent.click(await panel.findByRole("button", { name: "Send to Groq" }));
+  await panel.findByText("What UnFold found doesn’t answer this.");
+  panel.getByText("Nothing it was given mentions “Redis”.");
+  expect(panel.getAllByRole("list", { name: "Answer" })).toHaveLength(1);
+});
 
-  // Stopped, and a late answer to an earlier question never shows up under the next one.
-  let late = (_: unknown) => {};
-  commands.answer_question = () => new Promise((resolve) => (late = resolve));
-  await userEvent.click(part.getByRole("button", { name: "Answer again" }));
-  await userEvent.click(part.getByRole("button", { name: "Stop" }));
-  part.getByText("You stopped the answer.");
+test("R05: late text never enters a new question, a retry or another project", async () => {
+  commands.list_projects = () => [storefront, { ...storefront, id: 2, name: "Bakery", rootPath: "D:\\Bakery" }];
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: true });
+  let memory = { facts: [] as unknown[], analysis: null };
+  commands.project_memory = () => memory;
+  commands.find_evidence = () => port;
+  const held = heldAnswers();
+  render(<App />);
+  await openWorkspace();
+  let panel = await openAsk();
+  const box = panel.getByRole("textbox", { name: "Your question" });
+  await userEvent.type(box, "port{Enter}");
+  await panel.findByText("Writing on this computer…");
+  await act(async () => held[0].draft(["The port mo"]));
+  panel.getByText("The port mo");
+  panel.getByText("Not checked yet. It can still change.");
+  // Typing the next question doesn't send it, or stop this one.
+  await userEvent.type(box, "database{Enter}");
+  expect(calls("find_evidence")).toHaveLength(1);
+
+  await userEvent.click(panel.getByRole("button", { name: "Stop" }));
   expect(calls("stop_recap")).toHaveLength(1);
-  await userEvent.click(part.getByRole("button", { name: "Answer from this" }));
-  await userEvent.type(box, "s{Enter}");
-  await panel.findByText(/Best matches for “ports”/);
+  expect(document.activeElement).toBe(box);
+  expect(panel.queryByText("The port mo")).toBeNull();
+  panel.getByText(/Stopped. Text that wasn’t checked isn’t kept/);
+
+  await userEvent.click(panel.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(held).toHaveLength(2));
+  await act(async () => {
+    held[0].draft(["Late words"]);
+    held[0].end(says("Late answer"));
+    held[1].draft(["Second try"]);
+  });
+  expect(panel.queryByText(/^Late/)).toBeNull();
+  panel.getByText("Second try");
+  await act(async () => held[1].end(says("The port moved to 5000.")));
+  panel.getByText("The port moved to 5000.");
+  panel.getByText("Answer ready, checked against its sources.");
+  expect(panel.queryByText("Second try")).toBeNull();
+  expect(panel.getAllByText("port")).toHaveLength(1);
+  // An answer that is there gets nothing more.
+  await act(async () => held[1].draft(["After the end"]));
+  expect(panel.queryByText("After the end")).toBeNull();
+
+  // A fact was removed in Knowledge: nothing that may quote it stays.
+  memory = { ...memory, facts: [{ id: 1, kind: "purpose", about: "", text: "Sells tea", updatedAt: 1 }] };
+  await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+  await userEvent.click(screen.getByRole("button", { name: "Ask UnFold" }));
+  await panel.findByText(/the earlier answers were removed/);
+  expect(panel.queryByText("The port moved to 5000.")).toBeNull();
+
+  // Another project while the model writes.
+  await userEvent.click(panel.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(held).toHaveLength(3));
+  await userEvent.click(within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" }));
   expect(calls("stop_recap")).toHaveLength(2);
-  await act(async () => late({ claims: [{ basis: "said", text: "Late.", evidence: ["note-1"] }], complete: "yes", unknown: [], withheld: 0, kept: 0 }));
-  expect(screen.queryByText("Late.")).toBeNull();
+  await userEvent.click(await card("Bakery"));
+  panel = await openAsk();
+  await act(async () => {
+    held[2].draft(["Tea words"]);
+    held[2].end(says("Tea answer"));
+  });
+  expect(screen.queryByText(/^Tea/)).toBeNull();
+  await userEvent.click(panel.getByRole("button", { name: "Where did I stop?" }));
+  await waitFor(() => expect(held).toHaveLength(4));
+  expect(calls("answer_question")[3][1]).toMatchObject({ projectId: 2, text: "Where did I stop?" });
+  await userEvent.click(panel.getByRole("button", { name: "New chat" }));
+  await act(async () => held[3].draft(["Old chat"]));
+  expect(panel.queryByText("Old chat")).toBeNull();
+  panel.getByRole("group", { name: "Suggested questions" });
+});
+
+test("M9.5: without a model or while it's offline, the matches still show, and an Overview passage can be asked about", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, aiRecap: false });
+  const analysis = { level: "standard", observedAt: 7, outdated: false, sources: [], claims: [
+    { id: 1, kind: "purpose", about: "", text: "A shop with accounts.", path: "README.md", place: "lines 1–5" },
+  ] };
+  commands.project_memory = () => ({ facts: [], analysis });
+  commands.project_overview = () => ({
+    types: [], openings: [], startup: [], questions: [], gaps: [], skipped: [], excerpts: [], headings: [], map: [], entries: [], recent: [], partial: false,
+  });
+  commands.find_evidence = () => port;
+  render(<App />);
+  await openWorkspace();
+  await userEvent.click(screen.getByRole("button", { name: "Intelligence" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Ask about this: A shop with accounts." }));
+  const panel = within(await screen.findByRole("region", { name: "Ask UnFold" }));
+  const box = panel.getByRole<HTMLTextAreaElement>("textbox", { name: "Your question" });
+  expect(box.value).toBe("README.md says “A shop with accounts.” What else is known about this?");
+  // Only filled in. The user's own question replaces the last sentence.
+  expect(calls("find_evidence")).toEqual([]);
+  await waitFor(() => expect(document.activeElement).toBe(box));
+  await userEvent.keyboard("Still true?{Enter}");
+  within(await panel.findByRole("list", { name: "Evidence found" })).getByText("The port is 4000");
+  expect(calls("find_evidence")[0][1]).toMatchObject({
+    text: "README.md says “A shop with accounts.” Still true?",
+    scope: { records: true, files: ["README.md"] },
+  });
+  expect(calls("answer_question")).toEqual([]);
+  panel.getByText(/Written answers need a model/);
+  panel.getByRole("button", { name: "Open Settings" });
 });

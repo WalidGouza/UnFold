@@ -429,7 +429,9 @@ impl Library {
         })
     }
 
-    /// One request, and the answer as the model wrote it: JSON that nobody checked yet.
+    /// One request, and the answer as the model wrote it: JSON that nobody checked yet. `on_text`
+    /// gets all that was written so far, each time there is more. Only the local model does that:
+    /// Groq can't send an answer in parts when it has to follow a schema.
     pub(crate) async fn write(
         &self,
         writer: &Writer,
@@ -437,6 +439,7 @@ impl Library {
         schema: serde_json::Value,
         rules: &str,
         text: &str,
+        on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<String> {
         let Writer {
             provider,
@@ -447,13 +450,12 @@ impl Library {
             { "role": "system", "content": rules },
             { "role": "user", "content": text }
         ]);
-        let (url, answer, request) = match provider {
+        let (url, request) = match provider {
             Provider::Local => (
                 format!("{}/api/chat", self.model_url),
-                "/message/content",
                 json!({
                     "model": model,
-                    "stream": false,
+                    "stream": true,
                     // Thinking models (qwen3) would reason for minutes first; on a CPU that hits the timeout.
                     "think": false,
                     "format": schema,
@@ -463,7 +465,6 @@ impl Library {
             ),
             Provider::Groq => (
                 format!("{}/openai/v1/chat/completions", self.groq_url),
-                "/choices/0/message/content",
                 json!({
                     "model": model,
                     "response_format": {
@@ -498,20 +499,51 @@ impl Library {
             call = call.bearer_auth(key);
         }
         let call = async {
-            let response = call.send().await?;
+            let mut response = call.send().await?;
             let status = response.status();
             if !status.is_success() {
                 let retry_after = response.headers().get("retry-after");
                 let seconds = retry_after.and_then(|v| v.to_str().ok()?.parse().ok());
                 return Ok(Err(refused(*provider, model, status, seconds)));
             }
-            Ok(Ok(response.json::<serde_json::Value>().await?))
+            let mut content = String::new();
+            if *provider == Provider::Groq {
+                let body: serde_json::Value = response.json().await?;
+                let written = body.pointer("/choices/0/message/content");
+                content.push_str(written.and_then(|v| v.as_str()).unwrap_or_default());
+                return Ok(Ok(content));
+            }
+            // One JSON object per line. A piece from the network can end anywhere, even inside a
+            // letter, so only whole lines are read.
+            let mut rest = Vec::new();
+            loop {
+                let more = response.chunk().await?;
+                let ended = more.is_none();
+                rest.extend(more.unwrap_or_default());
+                if ended {
+                    rest.push(b'\n');
+                }
+                while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = rest.drain(..=end).collect();
+                    let line: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
+                    if line.get("error").is_some() {
+                        return Ok(Err(refused(*provider, model, StatusCode::OK, None)));
+                    }
+                    if let Some(new) = line.pointer("/message/content").and_then(|v| v.as_str()) {
+                        content.push_str(new);
+                        on_text(&content);
+                    }
+                }
+                if ended {
+                    return Ok(Ok(content));
+                }
+            }
         };
-        let body = call.await.map_err(|e| unavailable(*provider, model, e))??;
-        let Some(content) = body.pointer(answer).and_then(|v| v.as_str()) else {
+        let content = call.await.map_err(|e| unavailable(*provider, model, e))??;
+        if content.is_empty() {
             return Err(refused(*provider, model, StatusCode::OK, None));
-        };
-        Ok(content.into())
+        }
+        Ok(content)
     }
 
     /// `shown` is where the window said the notes would go. They never go anywhere else.
@@ -823,8 +855,9 @@ impl Library {
         });
         let rules = format!("{INSTRUCTIONS} {}", mode.direction());
         // Stopping drops the request, which also stops the local runtime's work.
+        let mut unwatched = |_: &str| ();
         let content = tokio::select! {
-            content = self.write(&writer, "recap", schema, &rules, &text) => content?,
+            content = self.write(&writer, "recap", schema, &rules, &text, &mut unwatched) => content?,
             () = stopped => return Err(AppError::Cancelled),
         };
         let citable = Citable {

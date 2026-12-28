@@ -659,12 +659,21 @@ mark { color: var(--accent); background: var(--tint); border-radius: 3px; }
 form textarea.handoff {font:13px/1.55 ui-monospace,Consolas,monospace;letter-spacing:0}
 .passages {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .passages form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
-.passages .git-items {max-height:420px}
-.passages .git-items p {margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+:is(.passages,.ask) .git-items {max-height:420px}
+:is(.passages,.ask) .git-items p {margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .passages .gaps {display:grid;gap:4px;margin:0;padding:0;list-style:none}
-.passages .git-items li {display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
-.passages .git-items small {overflow-wrap:anywhere}
+:is(.passages,.ask) .git-items li {display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+:is(.passages,.ask) .git-items small {overflow-wrap:anywhere}
 .passages .checklist {max-height:220px;overflow:auto;padding:4px}
-.passages .answer {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px;border:1px solid var(--line);border-radius:16px}
-.passages .answer > button {justify-self:start}
-.passages .answer [role=status]:empty {display:none}
+.ask .thread {display:grid;grid-template-columns:minmax(0,1fr);gap:18px;margin:0;padding:0;list-style:none}
+.ask .thread > li {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.ask .thread p {margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ask .thread small {overflow-wrap:anywhere}
+.ask .asked {justify-self:end;max-width:min(80%,640px);padding:10px 14px;background:var(--tint);border-radius:16px 16px 4px 16px}
+.ask .draft {display:grid;gap:8px;padding:12px 14px;border:1px dashed var(--line);border-radius:14px;color:var(--sub);user-select:none}
+.ask [role=status]:empty {display:none}
+.ask h2 svg {color:var(--accent)}
+.ask .composer {position:sticky;bottom:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
+.ask .composer textarea {min-height:0;resize:none}
+.ask .composer small {grid-column:1 / -1}
+:root:has(.view:not([hidden]) > .ask) {scroll-padding-bottom:220px}

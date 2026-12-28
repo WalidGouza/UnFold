@@ -43,7 +43,7 @@ const navigation = [
 ] as const;
 
 /** Workspace, and the tabs of Intelligence. */
-export type View = "workspace" | "overview" | "knowledge";
+export type View = "workspace" | "overview" | "knowledge" | "ask";
 
 /** What the last Resume did, or why it stopped. */
 export type Launch = { projectId: number; profileId: number | null; actionIds: number[] | null; items: LaunchItem[] };
