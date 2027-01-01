@@ -1,5 +1,6 @@
-import { Cpu, Download, KeyRound, LayoutGrid, Monitor, Moon, Sparkles, Sun, SunMoon, Terminal, Upload } from "lucide-react";
+import { Cpu, Download, KeyRound, LayoutGrid, Monitor, Moon, RefreshCw, Sparkles, Sun, SunMoon, Terminal, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { version } from "../package.json";
 import { type BackupSummary, type Settings, api } from "./api";
 import { Landscape } from "./Cover";
 import { FormDialog } from "./Dialog";
@@ -37,14 +38,17 @@ type Props = {
   /** Runs an action and shows its failure with a Retry button. */
   run: (action: () => Promise<void>) => void;
   notify: (text: string) => void;
+  /** Offers to install a newer version. */
+  onUpdate: (version: string) => void;
   onRestored: () => void;
 };
 
-export function SettingsPage({ settings, onChange, run, notify, onRestored }: Props) {
+export function SettingsPage({ settings, onChange, run, notify, onUpdate, onRestored }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [restoring, setRestoring] = useState<{ file: string; summary: BackupSummary } | null>(null);
   const [groqKey, setGroqKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
+  const [checking, setChecking] = useState(false);
   const groq = settings.aiProvider === "groq";
   const change = (part: Partial<Settings>) => onChange({ ...settings, ...part });
 
@@ -66,6 +70,18 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
   const exportBackup = () =>
     run(async () => {
       if (await api.exportBackup()) notify("Backup saved");
+    });
+
+  const checkUpdate = () =>
+    run(async () => {
+      setChecking(true);
+      try {
+        const newer = await api.checkUpdate();
+        if (newer) onUpdate(newer);
+        else notify("You have the latest version");
+      } finally {
+        setChecking(false);
+      }
     });
 
   // The backup is checked completely before anything is replaced.
@@ -272,6 +288,34 @@ export function SettingsPage({ settings, onChange, run, notify, onRestored }: Pr
           <button onClick={chooseBackup}>
             <Download />
             Restore backup
+          </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="updates">
+        <h2 id="updates">Updates</h2>
+        <p>You have UnFold {version}.</p>
+        <label className="setting">
+          <RefreshCw aria-hidden />
+          <span>
+            <b>Check when UnFold starts</b>
+            <small>
+              Asks GitHub for the newest version. Nothing from UnFold is sent, but GitHub sees your IP address. You
+              choose when to install.
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={settings.checkUpdates}
+            onChange={(e) => change({ checkUpdates: e.target.checked })}
+          />
+        </label>
+        <div className="flex">
+          <button aria-disabled={checking} onClick={() => !checking && checkUpdate()}>
+            <RefreshCw />
+            {checking ? "Checking…" : "Check for updates"}
           </button>
         </div>
       </section>

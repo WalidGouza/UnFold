@@ -124,6 +124,8 @@ export type Settings = {
   aiModel: string;
   aiProvider: Provider;
   groqModel: string;
+  /** Asks GitHub for a newer version at each start. */
+  checkUpdates: boolean;
 };
 
 /** One generated sentence and the checkpoints it cites. */
@@ -321,6 +323,7 @@ export const defaultSettings: Settings = {
   aiModel: "qwen3:4b",
   aiProvider: "local",
   groqModel: "openai/gpt-oss-120b",
+  checkUpdates: true,
 };
 
 export type BackupSummary = { templates: number; projects: number; checkpoints: number; resources: number; profiles: number };
@@ -446,6 +449,10 @@ export const api = {
   pickProgram: () => invoke<string | null>("pick_program"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  /** The number of a newer version, if there is one. */
+  checkUpdate: () => invoke<string | null>("check_update"),
+  /** Closes UnFold and opens the new version, so it only returns when that failed. */
+  installUpdate: () => invoke<void>("install_update"),
   /** Asks where to save it. Gives back the file, or nothing if the user cancelled. */
   /** Asks where, then writes this exact text. Nothing when the user cancelled. */
   exportHandoff: (name: string, text: string) => invoke<string | null>("export_handoff", { name, text }),

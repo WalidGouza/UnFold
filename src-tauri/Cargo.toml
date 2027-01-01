@@ -1,5 +1,6 @@
 [package]
 name = "unfold"
+# UnFold's own version is in package.json.
 version = "0.1.0"
 edition = "2024"
 
@@ -24,6 +25,7 @@ serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "json"] }
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2.9.0"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "rt", "sync", "time"] }
 # Cargo.toml and pyproject.toml of the user's projects.

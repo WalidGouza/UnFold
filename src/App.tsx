@@ -32,6 +32,7 @@ type OpenDialog =
   | { kind: "remove"; project: Project }
   | { kind: "categories" }
   | { kind: "pins"; project: Project }
+  | { kind: "update"; version: string }
   /** A fact being written would be lost. `go` leaves anyway. */
   | { kind: "leave"; go: () => void }
   | { kind: "wrapUp"; initial: Draft; hasPinned: boolean; suggest: boolean };
@@ -76,6 +77,8 @@ export function App() {
 
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState({ text: "" });
+  /** A newer version, found at the start. */
+  const [newer, setNewer] = useState<string | null>(null);
 
   const main = useRef<HTMLElement>(null);
   const sidebar = useRef<HTMLElement>(null);
@@ -124,6 +127,11 @@ export function App() {
 
   useEffect(() => {
     run(reloadAll);
+    // The saved choice decides, not the default. A failure, such as being offline, isn't worth a message.
+    api
+      .getSettings()
+      .then((saved) => (saved.checkUpdates ? api.checkUpdate() : null))
+      .then(setNewer, () => {});
   }, []);
 
   // System follows Windows, and changes with it.
@@ -265,6 +273,9 @@ export function App() {
     if (projectId === openId) open();
     else leave(open);
   }
+
+  /** Installing closes UnFold, so what is being written is asked about first. */
+  const updateTo = (version: string) => leave(() => setDialog({ kind: "update", version }));
 
   function showLibrary() {
     setFailure(null);
@@ -443,6 +454,38 @@ export function App() {
       {drawer && <div className="shade" onClick={() => setDrawer(false)} />}
 
       <main ref={main}>
+        {/* Above the header, because the page title is drawn inside it. */}
+        {failure && (
+          <div className="line" role="alert">
+            <span>{failure.message}</span>
+            {failure.moved && (
+              <button
+                onClick={() => {
+                  setFailure(null);
+                  setDialog({ kind: "project", project: failure.moved });
+                }}
+              >
+                Locate folder
+              </button>
+            )}
+            {failure.noTerminal && <button onClick={() => leave(showSettings)}>Choose a terminal</button>}
+            <button onClick={failure.retry}>Retry</button>
+            <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
+              <X />
+            </button>
+          </div>
+        )}
+
+        {newer && (
+          <div className="line newer" role="status">
+            <span>UnFold {newer} is available.</span>
+            <button onClick={() => updateTo(newer)}>Install and restart</button>
+            <button title="Dismiss" aria-label="Dismiss new version" onClick={() => setNewer(null)}>
+              <X />
+            </button>
+          </div>
+        )}
+
         <header>
           <button
             ref={menuButton}
@@ -472,33 +515,13 @@ export function App() {
           </button>
         </header>
 
-        {failure && (
-          <div className="line" role="alert">
-            <span>{failure.message}</span>
-            {failure.moved && (
-              <button
-                onClick={() => {
-                  setFailure(null);
-                  setDialog({ kind: "project", project: failure.moved });
-                }}
-              >
-                Locate folder
-              </button>
-            )}
-            {failure.noTerminal && <button onClick={() => leave(showSettings)}>Choose a terminal</button>}
-            <button onClick={failure.retry}>Retry</button>
-            <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
-              <X />
-            </button>
-          </div>
-        )}
-
         {settingsOpen ? (
           <SettingsPage
             settings={settings}
             onChange={saveSettings}
             run={run}
             notify={(text) => setToast({ text })}
+            onUpdate={updateTo}
             onRestored={() => {
               browse({ view: "library", ...noFilters });
               closeDialogAnd(reloadAll, "Backup restored");
@@ -640,6 +663,21 @@ export function App() {
           onClose={() => setDialog(null)}
         >
           <p>A project fact you were writing isn’t saved. Leaving this project discards it.</p>
+        </FormDialog>
+      )}
+      {dialog?.kind === "update" && (
+        <FormDialog
+          title={`Install UnFold ${dialog.version}?`}
+          dirty={false}
+          submitLabel="Install and restart"
+          onSave={api.installUpdate}
+          onSaved={() => setDialog(null)}
+          onClose={() => setDialog(null)}
+        >
+          <p>
+            UnFold downloads it from GitHub and checks that it’s genuine. Then it closes, installs it and opens again.
+            Your projects, notes and settings stay.
+          </p>
         </FormDialog>
       )}
       {dialog?.kind === "pins" && (

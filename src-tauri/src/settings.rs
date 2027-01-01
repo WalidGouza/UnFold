@@ -78,6 +78,8 @@ pub struct Settings {
     pub ai_model: String,
     pub ai_provider: Provider,
     pub groq_model: String,
+    /// Asks GitHub for a newer version at each start.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +94,7 @@ impl Default for Settings {
             ai_model: "qwen3:4b".into(),
             ai_provider: Provider::default(),
             groq_model: "openai/gpt-oss-120b".into(),
+            check_updates: true,
         }
     }
 }

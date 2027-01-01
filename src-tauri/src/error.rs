@@ -42,6 +42,10 @@ pub enum AppError {
     Archived,
     #[error("Windows couldn't open it. {0}")]
     Launch(#[from] std::io::Error),
+    #[error(
+        "UnFold couldn't get the new version. You can keep using this one and try again later. Details: {0}"
+    )]
+    NewVersion(#[from] tauri_plugin_updater::Error),
     #[error("UnFold couldn't read or save its local data. {0}")]
     Storage(#[from] sqlx::Error),
 }
@@ -67,6 +71,7 @@ impl Serialize for AppError {
             AppError::Archived => json!({ "kind": "archived", "message": message }),
             AppError::Launch(_) => json!({ "kind": "launch", "message": message }),
             AppError::NoTerminal(_) => json!({ "kind": "noTerminal", "message": message }),
+            AppError::NewVersion(_) => json!({ "kind": "newVersion", "message": message }),
             AppError::Storage(_) | AppError::Update { .. } => json!({ "kind": "storage", "message": message }),
         }
         .serialize(serializer)

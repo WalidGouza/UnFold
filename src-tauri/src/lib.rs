@@ -17,6 +17,7 @@ mod retrieve;
 mod search;
 mod settings;
 mod templates;
+mod update;
 
 use std::{
     env, fs,
@@ -760,6 +761,7 @@ fn open_library(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             match open_library(&handle) {
@@ -856,7 +858,9 @@ pub fn run() {
             export_profile,
             export_handoff,
             import_profile,
-            restore_backup
+            restore_backup,
+            update::check_update,
+            update::install_update
         ])
         .run(tauri::generate_context!())
         .expect("UnFold failed to start");

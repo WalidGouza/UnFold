@@ -2797,3 +2797,49 @@ test("M9.5: without a model or while it's offline, the matches still show, and a
   panel.getByText(/Written answers need a model/);
   panel.getByRole("button", { name: "Open Settings" });
 });
+
+test("a newer version is offered at the start, installs only after a click, and the check can be turned off", async () => {
+  commands.get_settings = () => defaultSettings;
+  commands.check_update = () => "0.2.0";
+  let online = false;
+  commands.install_update = () => {
+    if (!online) throw { kind: "newVersion", message: "UnFold couldn't get a new version." };
+  };
+  render(<App />);
+  await screen.findByText("UnFold 0.2.0 is available.");
+  await userEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+  expect(calls("install_update")).toEqual([]);
+  const dialog = within(screen.getByRole("dialog", { name: "Install UnFold 0.2.0?" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Install and restart" }));
+  // A failed download can be tried again.
+  await dialog.findByText("UnFold couldn't get a new version.");
+  online = true;
+  await userEvent.click(dialog.getByRole("button", { name: "Install and restart" }));
+  await waitFor(() => expect(calls("install_update")).toHaveLength(2));
+
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss new version" }));
+  expect(screen.queryByText("UnFold 0.2.0 is available.")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  commands.check_update = () => null;
+  await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  await screen.findByText("You have the latest version");
+  await userEvent.click(screen.getByRole("switch", { name: /Check when UnFold starts/ }));
+  expect(calls("save_settings")[0][1].settings.checkUpdates).toBe(false);
+});
+
+test("the start stays quiet when the check is off or fails", async () => {
+  commands.get_settings = () => ({ ...defaultSettings, checkUpdates: false });
+  render(<App />);
+  await card("Storefront");
+  expect(calls("check_update")).toEqual([]);
+  cleanup();
+
+  commands.get_settings = () => defaultSettings;
+  commands.check_update = () => {
+    throw { kind: "newVersion", message: "Offline" };
+  };
+  render(<App />);
+  await card("Storefront");
+  await waitFor(() => expect(calls("check_update")).toHaveLength(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
