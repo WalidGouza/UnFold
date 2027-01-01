@@ -72,8 +72,8 @@ Installed copies only accept updates signed with UnFold's own key. Set it up onc
 Then, for each version: raise `version` in `package.json`, run `pnpm check`, commit, and push a tag with the same number.
 
 ```powershell
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
 GitHub [builds, signs and publishes it](.github/workflows/release.yml), and UnFold offers it the next time it starts.
