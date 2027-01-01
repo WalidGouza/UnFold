@@ -965,6 +965,60 @@ test("M1: archived results restore instead of resuming", async () => {
   await waitFor(() => expect(calls("set_archived")).toEqual([["set_archived", { projectId: 1, archived: false }]]));
 });
 
+test("M1: Quick Switch never acts on the results of an earlier search", async () => {
+  const hit = (projectId: number, projectName: string, archived = false) => ({
+    projectId, projectName, archived, kind: "project", sourceId: null, text: projectName, at: null,
+  });
+  const answers: Record<string, (hits: unknown[]) => void> = {};
+  commands.search = ({ text, archived }) => new Promise((resolve) => (answers[archived ? "archive" : text] = resolve));
+  render(<App />);
+  await card("Storefront");
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  const palette = within(await screen.findByRole("dialog", { name: "Quick Switch" }));
+  const box = palette.getByRole("combobox");
+  await userEvent.type(box, "s");
+  await act(async () => answers.s([hit(1, "Storefront")]));
+  await palette.findByRole("button", { name: "Resume Storefront" });
+
+  // Another search is running: neither the keys nor the buttons start the old result.
+  await userEvent.type(box, "x");
+  await userEvent.keyboard("{Enter}{Control>}{Enter}{/Control}");
+  await userEvent.click(palette.getByRole("button", { name: "Resume Storefront" }));
+  await userEvent.click(palette.getByRole("button", { name: "Open" }));
+  expect(calls("resume_project")).toEqual([]);
+  screen.getByRole("dialog", { name: "Quick Switch" });
+
+  // The keyboard goes on in the search box after choosing where to search.
+  await userEvent.click(palette.getByRole("button", { name: "Archive" }));
+  expect(document.activeElement).toBe(box);
+  await userEvent.keyboard("{Enter}");
+  screen.getByRole("dialog", { name: "Quick Switch" });
+  await act(async () => answers.archive([hit(1, "Storefront", true)]));
+  await userEvent.keyboard("{Enter}");
+  await screen.findByRole("heading", { name: "Storefront", level: 1 });
+  expect(calls("resume_project")).toEqual([]);
+});
+
+test("M1: Quick Switch keeps the selected result in view", async () => {
+  commands.search = ({ text }) =>
+    text ? [1, 2, 3].map((id) => ({ projectId: id, projectName: `P${id}`, archived: false, kind: "project", sourceId: null, text: `P${id}`, at: null })) : [];
+  const shown: string[] = [];
+  Element.prototype.scrollIntoView = function () {
+    shown.push(this.textContent!);
+  };
+  try {
+    render(<App />);
+    await card("Storefront");
+    await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+    await userEvent.type(await screen.findByRole("combobox", { name: "Search everything" }), "p");
+    await screen.findByRole("option", { name: /P3/ });
+    await userEvent.keyboard("{ArrowUp}{ArrowDown}");
+    expect(shown.slice(-2).map((text) => text.slice(0, 2))).toEqual(["P3", "P1"]);
+  } finally {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  }
+});
+
 test("M2: a pinned decision survives a failed save, and links back to its checkpoint", async () => {
   let fail = true;
   commands.save_checkpoint = () => {
@@ -1512,7 +1566,7 @@ test("F06: a correction stays beside the files that disagree, and forgetting kee
   await panel.findByText(/lines 1–2 · The file changed since/, { selector: ".facts small" });
 
   await userEvent.click(panel.getByRole("button", { name: "Correct: Sells tea" }));
-  const text = panel.getByLabelText("What should UnFold remember?");
+  const text = panel.getByLabelText("Purpose, in your words");
   await userEvent.clear(text);
   await userEvent.type(text, "Sells coffee");
   await userEvent.click(panel.getByRole("button", { name: "Save fact" }));
@@ -2106,24 +2160,37 @@ test("S01: a launch that ends late never shows in another project", async () => 
   expect(screen.queryByText("Docs of A")).toBeNull();
 });
 
-test("S01: leaving a project asks before it drops a fact being written", async () => {
+test("S01: a fact being written asks before it closes, also with the window", async () => {
+  const facts = [{ id: 1, kind: "purpose", about: "", text: "Sells tea", updatedAt: 1 }];
+  commands.project_memory = () => ({ facts, analysis: null });
   render(<App />);
   await openWorkspace();
   await openKnowledge();
   await userEvent.click(await screen.findByRole("button", { name: "Write a fact" }));
-  const back = within(document.querySelector<HTMLElement>(".crumb")!).getByRole("button", { name: "Library" });
-  const text = screen.getByLabelText("What should UnFold remember?");
-  await userEvent.type(text, "Sells tea");
-  // The other view keeps it.
-  await userEvent.click(views().getByRole("button", { name: "Intelligence" }));
-  await userEvent.click(back);
-  const dialog = () => within(screen.getByRole("dialog", { name: "Leave without saving?" }));
-  await userEvent.click(dialog().getByRole("button", { name: "Cancel" }));
-  await userEvent.click(views().getByRole("button", { name: "Workspace" }));
-  expect((text as HTMLTextAreaElement).value).toBe("Sells tea");
-  await userEvent.click(back);
-  await userEvent.click(dialog().getByRole("button", { name: "Discard" }));
-  expect(screen.queryByRole("group", { name: "Project view" })).toBeNull();
+  // A modal, so no other fact can take its place and the project can't be left.
+  const dialog = within(screen.getByRole("dialog", { name: "Write a fact" }));
+  const text = dialog.getByLabelText<HTMLTextAreaElement>("What should UnFold remember?");
+  expect(document.activeElement).toBe(text);
+  await userEvent.type(text, "No paid services");
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(dialog.getByRole("button", { name: "Stay" }));
+  expect(text.value).toBe("No paid services");
+
+  const event = { preventDefault: vi.fn() };
+  await act(async () => appWindow.onCloseRequested.mock.lastCall![0](event));
+  expect(event.preventDefault).toHaveBeenCalled();
+  await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(appWindow.destroy).toHaveBeenCalled());
+  expect(calls("add_fact").map(([, args]) => args)).toEqual([{ projectId: 1, kind: "constraint", about: "", text: "No paid services" }]);
+  cleanup();
+
+  // Nothing changed, nothing to ask.
+  render(<App />);
+  await openWorkspace();
+  await openKnowledge();
+  await userEvent.click(await screen.findByRole("button", { name: "Edit: Sells tea" }));
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("an archived project has only its Workspace", async () => {

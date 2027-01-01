@@ -1,9 +1,9 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { About } from "./Ask";
-import { factLabel } from "./ProjectMemory";
+import { FactDialog, factLabel } from "./ProjectMemory";
 import { typeLabel } from "./ProjectType";
 import { type FactKind, type Memory, type Overview, type Point, type ProjectType, api, toAppError } from "./api";
-import { Field, Time } from "./ui";
+import { Time } from "./ui";
 
 const HEADINGS_SHOWN = 12;
 
@@ -19,19 +19,16 @@ export function Pin({ projectId, item, facts, onSaved }: {
   facts: Memory["facts"];
   onSaved: () => Promise<void>;
 }) {
-  const [text, setText] = useState<string | null>(null);
+  const [correcting, setCorrecting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const said = facts.find((fact) => fact.kind === item.kind && fact.about === item.about);
 
-  async function save(value: string) {
-    if (saving) return;
+  async function pin() {
     setSaving(true);
     setProblem("");
     try {
-      if (said) await api.editFact(projectId, said.id, value);
-      else await api.addFact(projectId, item.kind, item.about, value);
-      setText(null);
+      await api.addFact(projectId, item.kind, item.about, item.text);
       await onSaved();
     } catch (error) {
       setProblem(toAppError(error).message);
@@ -42,37 +39,28 @@ export function Pin({ projectId, item, facts, onSaved }: {
   if (said?.text === item.text) return <small>Pinned as project context</small>;
   return (
     <>
-      {text === null ? (
-        <div className="flex">
-          {!said && (
-            <button disabled={saving} onClick={() => save(item.text)} aria-label={`Pin as project context: ${item.text}`}>
-              Pin as project context
-            </button>
-          )}
-          <button disabled={saving} onClick={() => setText(item.text)} aria-label={`Correct: ${item.text}`}>
-            Correct
+      <div className="flex">
+        {!said && (
+          <button disabled={saving} onClick={pin} aria-label={`Pin as project context: ${item.text}`}>
+            Pin as project context
           </button>
-        </div>
-      ) : (
-        <form
-          onSubmit={(event: FormEvent) => {
-            event.preventDefault();
-            void save(text);
+        )}
+        <button disabled={saving} onClick={() => setCorrecting(true)} aria-label={`Correct: ${item.text}`}>
+          Correct
+        </button>
+      </div>
+      {correcting && (
+        <FactDialog
+          projectId={projectId}
+          start={{ ...item, id: said?.id ?? null }}
+          onClose={() => setCorrecting(false)}
+          onSaved={() => {
+            setCorrecting(false);
+            void onSaved();
           }}
         >
-          <Field label={`${factLabel(item)}, in your words`}>
-            <textarea autoFocus required rows={2} maxLength={500} data-saved={item.text} value={text} onChange={(e) => setText(e.target.value)} />
-          </Field>
           {said && <small>This replaces what you said: {said.text}</small>}
-          <div className="flex">
-            <button className="primary" disabled={saving || !text.trim()}>
-              Save fact
-            </button>
-            <button type="button" onClick={() => setText(null)}>
-              Cancel
-            </button>
-          </div>
-        </form>
+        </FactDialog>
       )}
       {problem && <p role="alert">{problem}</p>}
     </>

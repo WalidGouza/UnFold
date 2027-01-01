@@ -106,6 +106,8 @@ export function FormDialog({ complete = true, ...props }: Props) {
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         e.preventDefault();
+        // The view around the dialog also leaves on Escape.
+        e.stopPropagation();
         close();
       }}
     >

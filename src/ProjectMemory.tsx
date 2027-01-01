@@ -1,6 +1,7 @@
 import { Brain, FileText } from "lucide-react";
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type Fact, type FactKind, type Freshness, type Memory, type RefreshOutcome, type Refreshed, api, toAppError } from "./api";
+import { FormDialog } from "./Dialog";
 import { EvidenceSearch } from "./EvidenceSearch";
 import { Field, Time } from "./ui";
 
@@ -30,6 +31,55 @@ const NEW_SHOWN = 20;
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 type Draft = { id: number | null; kind: FactKind; about: string; text: string };
+
+/** Writes a fact, or corrects one that the user or a file said. Only a new one chooses what it is about. */
+export function FactDialog({ projectId, start, onSaved, onClose, children }: {
+  projectId: number;
+  start: Draft;
+  onSaved: () => void;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  const [draft, setDraft] = useState(start);
+  const { id, kind, about, text } = draft;
+  return (
+    <FormDialog
+      title={start.text ? "Edit fact" : "Write a fact"}
+      dirty={text !== start.text || about !== start.about}
+      submitLabel="Save fact"
+      complete={!!text.trim()}
+      onSave={() => (id === null ? api.addFact(projectId, kind, about, text) : api.editFact(projectId, id, text))}
+      onSaved={onSaved}
+      onClose={onClose}
+    >
+      {!start.text && (
+        <Field label="This is about">
+          <select value={kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as FactKind, about: "" })}>
+            <option value="purpose">The purpose</option>
+            <option value="component">A component</option>
+            <option value="constraint">A constraint</option>
+          </select>
+        </Field>
+      )}
+      <Field label={start.text ? `${factLabel(start)}, in your words` : "What should UnFold remember?"}>
+        <textarea
+          required
+          rows={3}
+          maxLength={500}
+          value={text}
+          onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+        />
+      </Field>
+      {!start.text && kind === "component" && (
+        <Field label="Its folder (empty for the project folder)">
+          <input value={about} onChange={(e) => setDraft({ ...draft, about: e.target.value })} />
+        </Field>
+      )}
+      {children}
+    </FormDialog>
+  );
+}
+
 type Props = {
   projectId: number;
   root: string;
@@ -120,21 +170,12 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
     setProblem("");
     try {
       await action();
-      setDraft(null);
       await load();
       back.current?.focus();
     } catch (error) {
       setProblem(toAppError(error).message);
     }
     setSaving(false);
-  }
-
-  function save(event: FormEvent) {
-    event.preventDefault();
-    const { id, kind, about, text } = draft!;
-    void change(() =>
-      id === null ? api.addFact(projectId, kind, about, text) : api.editFact(projectId, id, text),
-    );
   }
 
   if (!memory) return problem ? <p role="alert">{problem}</p> : null;
@@ -348,53 +389,18 @@ export function ProjectMemory({ projectId, root, revision, shown, analysis: allo
         </ul>
       )}
 
-      {draft ? (
-        <form onSubmit={save}>
-          {draft.id === null && (
-            <Field label="This is about">
-              <select
-                value={draft.kind}
-                onChange={(e) => setDraft({ ...draft, kind: e.target.value as FactKind, about: "" })}
-              >
-                <option value="purpose">The purpose</option>
-                <option value="component">A component</option>
-                <option value="constraint">A constraint</option>
-              </select>
-            </Field>
-          )}
-          {draft.id === null && draft.kind === "component" && (
-            <Field label="Its folder (empty for the project folder)">
-              <input value={draft.about} onChange={(e) => setDraft({ ...draft, about: e.target.value })} />
-            </Field>
-          )}
-          <Field label={draft.id === null ? "What should UnFold remember?" : factLabel(draft)}>
-            <textarea
-              autoFocus
-              required
-              rows={2}
-              maxLength={500}
-              data-saved={facts.find(({ id }) => id === draft.id)?.text ?? ""}
-              value={draft.text}
-              onChange={(e) => setDraft({ ...draft, text: e.target.value })}
-            />
-          </Field>
-          <div className="flex">
-            <button className="primary" disabled={saving || !draft.text.trim()}>
-              Save fact
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDraft(null);
-                heading.current!.focus();
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <button onClick={() => setDraft({ id: null, kind: "constraint", about: "", text: "" })}>Write a fact</button>
+      <button onClick={() => setDraft({ id: null, kind: "constraint", about: "", text: "" })}>Write a fact</button>
+      {draft && (
+        <FactDialog
+          projectId={projectId}
+          start={draft}
+          onClose={() => setDraft(null)}
+          onSaved={async () => {
+            setDraft(null);
+            await load();
+            heading.current?.focus();
+          }}
+        />
       )}
       </div>
     </>

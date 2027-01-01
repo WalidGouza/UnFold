@@ -33,8 +33,6 @@ type OpenDialog =
   | { kind: "categories" }
   | { kind: "pins"; project: Project }
   | { kind: "update"; version: string }
-  /** A fact being written would be lost. `go` leaves anyway. */
-  | { kind: "leave"; go: () => void }
   | { kind: "wrapUp"; initial: Draft; hasPinned: boolean; suggest: boolean };
 
 const navigation = [
@@ -236,13 +234,6 @@ export function App() {
     setView(next);
   }
 
-  /** Leaving a project drops what was being written in it, so that is asked first. */
-  function leave(go: () => void) {
-    const draft = main.current!.querySelector<HTMLTextAreaElement>("textarea[data-saved]");
-    if (draft && draft.value !== draft.dataset.saved) setDialog({ kind: "leave", go });
-    else go();
-  }
-
   function openProject(projectId: number, next: View = "workspace") {
     if (projectId === openId) showView(next);
     else {
@@ -266,16 +257,11 @@ export function App() {
       run(reload);
       return;
     }
-    const open = () => {
-      openProject(projectId);
-      setTarget({ kind, id: sourceId });
-    };
-    if (projectId === openId) open();
-    else leave(open);
+    openProject(projectId);
+    setTarget({ kind, id: sourceId });
   }
 
-  /** Installing closes UnFold, so what is being written is asked about first. */
-  const updateTo = (version: string) => leave(() => setDialog({ kind: "update", version }));
+  const updateTo = (version: string) => setDialog({ kind: "update", version });
 
   function showLibrary() {
     setFailure(null);
@@ -397,7 +383,7 @@ export function App() {
         className={drawer ? "open" : ""}
         onClick={(e) => (e.target as Element).closest("button") && setDrawer(false)}
       >
-        <button className="logo" aria-label="UnFold, go to library" onClick={() => leave(() => browse({ view: "library", ...noFilters }))}>
+        <button className="logo" aria-label="UnFold, go to library" onClick={() => browse({ view: "library", ...noFilters })}>
           <img src={logo} alt="" />
           nFold
         </button>
@@ -407,7 +393,7 @@ export function App() {
               key={view}
               className={query.view === view ? "on" : ""}
               aria-current={query.view === view ? "page" : undefined}
-              onClick={() => leave(() => browse({ view, ...noFilters }))}
+              onClick={() => browse({ view, ...noFilters })}
             >
               <Icon />
               {label}
@@ -422,7 +408,7 @@ export function App() {
               key={id}
               className={query.categoryId === id ? "active" : ""}
               aria-pressed={query.categoryId === id}
-              onClick={() => leave(() => browse({ categoryId: query.categoryId === id ? null : id }))}
+              onClick={() => browse({ categoryId: query.categoryId === id ? null : id })}
             >
               <Dot color={`hsl(${(265 + i * 221) % 360} 80% 70%)`} />
               {name}
@@ -437,7 +423,7 @@ export function App() {
           <button
             className={settingsOpen ? "on" : ""}
             aria-current={settingsOpen ? "page" : undefined}
-            onClick={() => leave(showSettings)}
+            onClick={showSettings}
           >
             <Gear />
             Settings
@@ -468,7 +454,7 @@ export function App() {
                 Locate folder
               </button>
             )}
-            {failure.noTerminal && <button onClick={() => leave(showSettings)}>Choose a terminal</button>}
+            {failure.noTerminal && <button onClick={showSettings}>Choose a terminal</button>}
             <button onClick={failure.retry}>Retry</button>
             <button title="Dismiss" aria-label="Dismiss" onClick={() => setFailure(null)}>
               <X />
@@ -505,11 +491,11 @@ export function App() {
               aria-label="Search projects"
               placeholder="Search projects"
               value={query.text}
-              onChange={({ target: { value: text } }) => leave(() => browse({ text }))}
+              onChange={({ target: { value: text } }) => browse({ text })}
             />
             <kbd aria-hidden>Ctrl K</kbd>
           </label>
-          <button className="primary" onClick={() => leave(() => setDialog({ kind: "project" }))}>
+          <button className="primary" onClick={() => setDialog({ kind: "project" })}>
             <Plus />
             New project
           </button>
@@ -533,7 +519,7 @@ export function App() {
             project={project}
             view={view}
             onView={showView}
-            onSettings={() => leave(showSettings)}
+            onSettings={showSettings}
             provider={settings.aiProvider}
             model={model}
             backLabel={navigation.find(({ view }) => view === query.view)!.label}
@@ -560,7 +546,7 @@ export function App() {
                 setToast({ text: "Path copied" });
               })
             }
-            onBack={() => leave(showLibrary)}
+            onBack={showLibrary}
             onWrapUp={(checkpoint, hasPinned, suggest) => {
               const { progress, nextStep } = checkpoint ?? project;
               // A decision is carried over only from the checkpoint being reused.
@@ -606,8 +592,7 @@ export function App() {
           onOpen={openHit}
           onResume={({ projectId }) => {
             setSwitcher(false);
-            if (projectId === openId) resume(projectId);
-            else leave(() => resume(projectId));
+            resume(projectId);
           }}
           onRestore={(hit) => {
             openHit(hit);
@@ -648,22 +633,6 @@ export function App() {
             closeDialogAnd(reload, "Project removed");
           }}
         />
-      )}
-      {dialog?.kind === "leave" && (
-        <FormDialog
-          title="Leave without saving?"
-          dirty={false}
-          submitLabel="Discard"
-          danger
-          onSave={async () => {}}
-          onSaved={() => {
-            setDialog(null);
-            dialog.go();
-          }}
-          onClose={() => setDialog(null)}
-        >
-          <p>A project fact you were writing isn’t saved. Leaving this project discards it.</p>
-        </FormDialog>
       )}
       {dialog?.kind === "update" && (
         <FormDialog

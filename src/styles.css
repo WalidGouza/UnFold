@@ -494,7 +494,7 @@ main > [role="alert"], .newer { margin: 14px 0 0; }
 .identity details[open] { flex-basis:100%; }
 
 /* What the user said and what the files say. */
-.memory > button, .memory form { display:grid; gap:12px; max-width:560px; }
+.memory > button { display:grid; gap:12px; max-width:560px; }
 .sources .git-items { overflow-x:hidden; }
 .sources .git-items li { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
 .sources .git-items small { overflow-wrap:anywhere; }
@@ -512,7 +512,6 @@ main > [role="alert"], .newer { margin: 14px 0 0; }
 .overview details [role=group] { margin-top:14px; }
 .facts details { margin:0; padding:0; min-width:0; }
 .facts summary { font-size:13px; font-weight:450; color:var(--sub); overflow-wrap:anywhere; }
-.facts form { display:grid; gap:10px; }
 .briefing pre { max-height:260px; overflow:auto; margin:8px 0 0; padding:12px; border-radius:12px; background:var(--fill); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .brief-hint { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 14px; border-radius:14px; background:var(--tint); }
 .brief-hint p { flex:1 1 300px; margin:0; overflow-wrap:anywhere; }

@@ -24,22 +24,30 @@ type Props = {
 /** Ctrl+Shift+K: finds any project by what was saved in UnFold. */
 export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const previous = useRef(document.activeElement as HTMLElement | null);
   const [text, setText] = useState("");
   const [archived, setArchived] = useState(false);
-  const [found, setFound] = useState<{ hits: Hit[]; error?: string }>({ hits: [] });
+  const [found, setFound] = useState<{ key: string; hits: Hit[]; error?: string }>({ key: "", hits: [] });
   const [active, setActive] = useState(0);
 
   useEffect(() => {
     dialog.current!.showModal();
   }, []);
 
+  const key = JSON.stringify([text, archived]);
   // Only the latest answer counts, whatever order they arrive in.
   useEffect(() => {
     let current = true;
     api.search(text, archived).then(
-      (hits) => current && (setFound({ hits }), setActive(0)),
-      (error) => current && setFound({ hits: [], error: toAppError(error).message }),
+      (hits) => {
+        if (!current) return;
+        setFound({ key, hits });
+        setActive(0);
+        list.current!.scrollTop = 0;
+      },
+      (error) => current && setFound({ key, hits: [], error: toAppError(error).message }),
     );
     return () => {
       current = false;
@@ -47,6 +55,8 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
   }, [text, archived]);
 
   const { hits, error } = found;
+  /** Until the running search answers, the results of the one before stay visible but start nothing. */
+  const pending = found.key !== key;
   const hit = hits[active] as Hit | undefined;
 
   function close() {
@@ -58,9 +68,12 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (move && hits.length) {
       event.preventDefault();
-      setActive((active + move + hits.length) % hits.length);
+      const next = (active + move + hits.length) % hits.length;
+      setActive(next);
+      list.current!.children[next].scrollIntoView?.({ block: "nearest" });
     } else if (event.key === "Enter" && hit) {
       event.preventDefault();
+      if (pending) return;
       if (!event.ctrlKey) onOpen(hit);
       else if (!hit.archived) onResume(hit);
     }
@@ -84,6 +97,7 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
       <label className="search">
         <Search />
         <input
+          ref={input}
           role="combobox"
           aria-label="Search everything"
           aria-expanded={hits.length > 0}
@@ -102,14 +116,17 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
             key={String(scope)}
             className={archived === scope ? "on" : ""}
             aria-pressed={archived === scope}
-            onClick={() => setArchived(scope)}
+            onClick={() => {
+              setArchived(scope);
+              input.current!.focus();
+            }}
           >
             {scope ? "Archive" : "Projects"}
           </button>
         ))}
       </div>
 
-      <ul id="switch-results" role="listbox" aria-label="Results">
+      <ul ref={list} id="switch-results" role="listbox" aria-label="Results" aria-busy={pending}>
         {hits.map((hit, index) => (
           <li
             key={`${hit.kind}-${hit.projectId}-${hit.sourceId}`}
@@ -119,7 +136,7 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
             // Keeps focus in the search box, so typing goes on.
             onMouseDown={(e) => e.preventDefault()}
             onMouseMove={() => setActive(index)}
-            onClick={() => onOpen(hit)}
+            onClick={() => !pending && onOpen(hit)}
           >
             <b>{hit.projectName}</b>
             <small>
@@ -141,7 +158,9 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
         <p role="status">
           {!text.trim()
             ? "Search names, next steps, notes, resources and launch profiles."
-            : hits.length
+            : pending
+              ? "Searching…"
+              : hits.length
               ? `${hits.length === 1 ? "1 result" : `${hits.length} results`}${archived ? " in the archive" : ""}`
               : `No matches${archived ? " in the archive" : ""}.`}
         </p>
@@ -151,13 +170,15 @@ export function QuickSwitch({ onOpen, onResume, onRestore, onClose }: Props) {
         <small>{hit?.archived ? "Enter opens it. Restore it to launch." : "Enter opens it. Ctrl+Enter resumes."}</small>
         {hit && (
           <>
-            <button onClick={() => onOpen(hit)}>Open</button>
+            <button disabled={pending} onClick={() => onOpen(hit)}>
+              Open
+            </button>
             {hit.archived ? (
-              <button className="primary" onClick={() => onRestore(hit)}>
+              <button className="primary" disabled={pending} onClick={() => onRestore(hit)}>
                 Restore {hit.projectName}
               </button>
             ) : (
-              <button className="primary" onClick={() => onResume(hit)}>
+              <button className="primary" disabled={pending} onClick={() => onResume(hit)}>
                 Resume {hit.projectName}
               </button>
             )}
