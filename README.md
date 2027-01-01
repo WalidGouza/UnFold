@@ -62,13 +62,18 @@ Installed copies only accept updates signed with UnFold's own key. Set it up onc
    ```
 
 2. Put the content of `unfold.key.pub` in `pubkey` in `src-tauri/tauri.conf.json`.
-3. In the GitHub repository, under **Settings → Secrets and variables → Actions**, add the content of `unfold.key` as `TAURI_SIGNING_PRIVATE_KEY` and its password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Save the key and its password as secrets of the GitHub repository, with the [GitHub CLI](https://cli.github.com). The second command asks for the password.
+
+   ```powershell
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --body (Get-Content $HOME\.tauri\unfold.key -Raw -ErrorAction Stop).Trim()
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   ```
 
 Then, for each version: raise `version` in `package.json`, run `pnpm check`, commit, and push a tag with the same number.
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 GitHub [builds, signs and publishes it](.github/workflows/release.yml), and UnFold offers it the next time it starts.

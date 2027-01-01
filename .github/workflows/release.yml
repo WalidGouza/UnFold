@@ -31,7 +31,24 @@ jobs:
           pnpm install --frozen-lockfile
           rustup update stable
 
-      # Only this step can read the signing key.
+      # Only this step and the next can read the signing key. The build takes minutes, so the key is tried first.
+      - name: Try the signing key
+        run: |
+          pnpm tauri signer sign package.json
+          if ($LASTEXITCODE) { throw "The signing key or its password doesn't work. README.md says how to save them." }
+          $signature = (Get-Content package.json.sig -Raw).Trim()
+
+          # Every installed copy would refuse an installer signed with another key.
+          function Get-KeyId($file) {
+            $line = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file)).Split("`n")[1]
+            [Convert]::ToHexString([Convert]::FromBase64String($line.Trim())[2..9])
+          }
+          $public = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+          if ((Get-KeyId $signature) -ne (Get-KeyId $public)) { throw "The signing key doesn't match pubkey in tauri.conf.json." }
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
       - name: Build and sign
         run: pnpm tauri build --config src-tauri/tauri.release.conf.json
         env:
@@ -42,14 +59,6 @@ jobs:
         run: |
           $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)[0]
           $signature = (Get-Content "$installer.sig" -Raw).Trim()
-
-          # Every installed copy would refuse an installer signed with another key.
-          function Get-KeyId($file) {
-            $line = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file)).Split("`n")[1]
-            [Convert]::ToHexString([Convert]::FromBase64String($line.Trim())[2..9])
-          }
-          $public = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
-          if ((Get-KeyId $signature) -ne (Get-KeyId $public)) { throw "The signing key doesn't match pubkey in tauri.conf.json." }
 
           @{
             version = $env:GITHUB_REF_NAME.TrimStart("v")
